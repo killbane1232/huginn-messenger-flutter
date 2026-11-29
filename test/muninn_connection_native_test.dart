@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:huginn_messenger/src/services/frontend_database.dart';
 import 'package:huginn_messenger/huginn_messenger.dart';
 
 // Keep the test server responsive during synchronous FFI calls.
@@ -52,9 +53,14 @@ void main() {
       final responses = StreamIterator<dynamic>(output);
       final server = await Isolate.spawn(_serve, output.sendPort);
       final directory = await Directory.systemTemp.createTemp('huginn-status-');
-      final service = MessengerService();
+      final service = MessengerService(
+        frontendDatabase: FrontendDatabase(
+          path: '${directory.path}/frontend.sqlite',
+        ),
+      );
       addTearDown(() async {
         service.dispose();
+        await service.flushFrontendCache();
         server.kill(priority: Isolate.immediate);
         await responses.cancel();
         output.close();

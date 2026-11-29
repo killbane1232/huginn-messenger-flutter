@@ -17,33 +17,52 @@ abstract interface class StickerStore {
 class FrontendDatabase implements StickerStore {
   FrontendDatabase({String? path}) : _configuredPath = path;
 
+  static const schemaVersion = 2;
+  static const _migrations = [
+    'assets/migrations/001_stickers.sql',
+    'assets/migrations/002_frontend_cache.sql',
+  ];
+
   final String? _configuredPath;
+  Future<String>? _initializing;
 
   Future<String> _path() async =>
       _configuredPath ??
       '${(await getApplicationSupportDirectory()).path}/frontend.sqlite';
 
+  Future<void> initialize() async {
+    await _initializedPath();
+  }
+
+  Future<String> _initializedPath() => _initializing ??= _initialize();
+
+  Future<String> _initialize() async {
+    try {
+      final path = await _path();
+      final migrations = await Future.wait(
+        _migrations.map(rootBundle.loadString),
+      );
+      final defaults = await rootBundle.loadString(
+        'assets/default_stickers.json',
+      );
+      await File(path).parent.create(recursive: true);
+      await Isolate.run(() => _migrate(path, migrations, defaults));
+      return path;
+    } catch (_) {
+      _initializing = null;
+      rethrow;
+    }
+  }
+
   @override
   Future<List<StickerCategory>> load() async {
-    final path = await _path();
-    final file = File(path);
-    if (!await file.exists()) {
-      final seed = await rootBundle.load('assets/frontend.sqlite');
-      await file.parent.create(recursive: true);
-      final temporary = File('$path.tmp');
-      await temporary.writeAsBytes(
-        seed.buffer.asUint8List(seed.offsetInBytes, seed.lengthInBytes),
-        flush: true,
-      );
-      await temporary.rename(path);
-    }
-    // SQLite and migration I/O run off the UI isolate.
+    final path = await _initializedPath();
     return Isolate.run(() => _load(path));
   }
 
   @override
   Future<void> save(List<StickerCategory> categories) async {
-    final path = await _path();
+    final path = await _initializedPath();
     await Isolate.run(() {
       final db = _open(path);
       try {
@@ -59,7 +78,8 @@ class FrontendDatabase implements StickerStore {
     try {
       db.execute('PRAGMA foreign_keys = ON');
       db.execute('PRAGMA busy_timeout = 5000');
-      if (db.select('PRAGMA user_version').single.values.single != 1) {
+      if (db.select('PRAGMA user_version').single.values.single !=
+          schemaVersion) {
         throw const FormatException('Unsupported frontend database version');
       }
       return db;
@@ -69,31 +89,108 @@ class FrontendDatabase implements StickerStore {
     }
   }
 
-  static List<StickerCategory> _load(String path) {
-    final db = _open(path);
+  static void _migrate(
+    String path,
+    List<String> migrations,
+    String defaultsJson,
+  ) {
+    // Open/create in place. Never copy, rename over, or recreate a user's DB.
+    final db = sqlite3.open(path);
     try {
+      db.execute('PRAGMA foreign_keys = ON');
+      db.execute('PRAGMA busy_timeout = 5000');
       _transaction(db, () {
+        final version =
+            db.select('PRAGMA user_version').single.values.single as int;
+        if (version < 0 || version > schemaVersion) {
+          throw const FormatException('Unsupported frontend database version');
+        }
+        if (version == 0 &&
+            db
+                .select(
+                  "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                )
+                .isNotEmpty) {
+          throw const FormatException(
+            'Unrecognized frontend database; refusing to modify it',
+          );
+        }
+        for (var index = version; index < migrations.length; index++) {
+          db.execute(migrations[index]);
+          db.execute('PRAGMA user_version = ${index + 1}');
+        }
         final migrated = db.select(
           "SELECT value FROM frontend_metadata WHERE key = 'stickers_initialized'",
         );
         if (migrated.isEmpty) {
+          final defaults = _decodeLegacy(defaultsJson);
+          final existing = _readCategories(db);
+          var initial = _withMissingDefaults(existing, defaults);
           final legacy = File('${File(path).parent.path}/stickers.json');
           if (legacy.existsSync()) {
-            // The copied seed is the source of defaults. Supplement the legacy
-            // collection once; never restore deletions on later launches.
-            final defaults = _readCategories(db);
             final imported = _decodeLegacy(legacy.readAsStringSync());
-            _replace(db, _withMissingDefaults(imported, defaults));
+            initial = _withMissingDefaults(imported, initial);
           }
+          _replace(db, initial);
           db.execute(
             "INSERT INTO frontend_metadata (key, value) VALUES ('stickers_initialized', '1')",
           );
         }
       });
+    } finally {
+      db.close();
+    }
+  }
+
+  static List<StickerCategory> _load(String path) {
+    final db = _open(path);
+    try {
       return _readCategories(db);
     } finally {
       db.close();
     }
+  }
+
+  Future<Map<String, String>> readCache(String scope) async {
+    final path = await _initializedPath();
+    return Isolate.run(() {
+      final db = _open(path);
+      try {
+        return {
+          for (final row in db.select(
+            'SELECT key, value FROM frontend_cache WHERE scope = ?',
+            [scope],
+          ))
+            row['key'] as String: row['value'] as String,
+        };
+      } finally {
+        db.close();
+      }
+    });
+  }
+
+  Future<void> writeCache(String scope, Map<String, String> values) async {
+    final path = await _initializedPath();
+    await Isolate.run(() {
+      final db = _open(path);
+      try {
+        _transaction(db, () {
+          final insert = db.prepare('''
+            INSERT INTO frontend_cache (scope, key, value) VALUES (?, ?, ?)
+            ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value
+          ''');
+          try {
+            for (final entry in values.entries) {
+              insert.execute([scope, entry.key, entry.value]);
+            }
+          } finally {
+            insert.close();
+          }
+        });
+      } finally {
+        db.close();
+      }
+    });
   }
 
   static List<StickerCategory> _readCategories(Database db) {

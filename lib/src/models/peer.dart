@@ -26,6 +26,8 @@ class Peer {
 
   Map<String, dynamic> toJson() => {
     'login': login,
+    'encryption_key': encryptionKey,
+    'signature_key': signatureKey,
     'online': online,
     'last_seen': lastSeen.toIso8601String(),
   };

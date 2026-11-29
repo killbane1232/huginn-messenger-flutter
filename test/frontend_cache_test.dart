@@ -1,0 +1,163 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:huginn_messenger/src/models/chat_message.dart';
+import 'package:huginn_messenger/src/models/group_chat.dart';
+import 'package:huginn_messenger/src/models/peer.dart';
+import 'package:huginn_messenger/src/services/frontend_cache.dart';
+import 'package:huginn_messenger/src/services/frontend_database.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory directory;
+  late String path;
+  late FrontendDatabase db;
+  late FrontendCache cache;
+
+  setUp(() async {
+    directory = await Directory.systemTemp.createTemp('huginn-frontend-cache-');
+    path = '${directory.path}/frontend.sqlite';
+    db = FrontendDatabase(path: path);
+    cache = FrontendCache(db);
+    await cache.open('first-profile');
+  });
+  tearDown(() async {
+    cache.dispose();
+    await cache.flush();
+    await directory.delete(recursive: true);
+  });
+
+  test(
+    'UI snapshots survive restart with keys, text, paths and local state',
+    () async {
+      cache.peers = [
+        Peer(
+          login: 'alice',
+          signatureKey: 'public-signature',
+          encryptionKey: 'public-encryption',
+          online: true,
+        ),
+      ];
+      cache.groups = [GroupChat(uid: 'group', name: 'Друзья')];
+      final message = ChatMessage(
+        from: 'alice',
+        chatId: 'alice:public-signature',
+        text: '  рисунок\n  ☆  ',
+        timestamp: DateTime.utc(2026, 11, 29),
+        msgId: 'last',
+        files: [
+          FileMeta(
+            fileId: 'file',
+            filename: 'picture.png',
+            filePath: '/downloads/picture.png',
+          ),
+        ],
+      );
+      cache.previews[message.chatId] = message;
+      cache.filePaths['file'] = '/downloads/picture.png';
+      cache.hiddenChats.add('hidden');
+      cache.deletedMessages.add('deleted');
+      cache.notifiedMessages.add('notified');
+      cache.save();
+      await cache.flush();
+      final restored = FrontendCache(FrontendDatabase(path: path));
+      await restored.open('first-profile');
+      expect(restored.peers.single.key, 'alice:public-signature');
+      expect(restored.peers.single.encryptionKey, 'public-encryption');
+      expect(restored.peers.single.online, isFalse);
+      expect(restored.groups.single.name, 'Друзья');
+      expect(restored.previews[message.chatId]!.toJson(), message.toJson());
+      expect(restored.filePaths, cache.filePaths);
+      expect(restored.hiddenChats, {'hidden'});
+      expect(restored.deletedMessages, {'deleted'});
+      expect(restored.notifiedMessages, ['notified']);
+      restored.dispose();
+    },
+  );
+
+  test(
+    'account and database scopes cannot leak UI state to another profile',
+    () async {
+      final first = FrontendCache.scopeFor(
+        '/tmp/one/huginn.db',
+        'user',
+        'alice',
+      );
+      final second = FrontendCache.scopeFor(
+        '/tmp/two/huginn.db',
+        'user',
+        'alice',
+      );
+      final third = FrontendCache.scopeFor('/tmp/one/huginn.db', 'user', 'bob');
+      expect({first, second, third}, hasLength(3));
+      await cache.open(first);
+      cache.hiddenChats.add('private-chat');
+      cache.save();
+      // Changing scope while a write is pending must still write to the old one.
+      cache.reset(second);
+      cache.hiddenChats.add('other-chat');
+      cache.save();
+      await cache.flush();
+      await cache.open(first);
+      expect(cache.hiddenChats, {'private-chat'});
+      await cache.open(second);
+      expect(cache.hiddenChats, {'other-chat'});
+      await cache.open(third);
+      expect(cache.hiddenChats, isEmpty);
+      expect(cache.previews, isEmpty);
+    },
+  );
+
+  test(
+    'rapid updates persist the latest complete snapshot and deletion',
+    () async {
+      for (var i = 0; i < 40; i++) {
+        cache.filePaths['file'] = '/downloads/$i';
+        cache.hiddenChats.add('chat-$i');
+        cache.save();
+      }
+      cache.hiddenChats.remove('chat-0');
+      cache.save();
+      await cache.flush();
+      final restored = FrontendCache(db);
+      await restored.open('first-profile');
+      expect(restored.filePaths['file'], '/downloads/39');
+      expect(restored.hiddenChats, hasLength(39));
+      expect(restored.hiddenChats, isNot(contains('chat-0')));
+      restored.dispose();
+    },
+  );
+
+  test(
+    'failed cache transaction preserves previous snapshot and retries all changes',
+    () async {
+      cache.hiddenChats.add('original');
+      cache.save();
+      await cache.flush();
+      final sqlite = sqlite3.open(path);
+      sqlite.execute(
+        "CREATE TRIGGER fail_cache BEFORE INSERT ON frontend_cache BEGIN SELECT RAISE(ABORT, 'write failure'); END",
+      );
+      cache.hiddenChats.add('new');
+      cache.filePaths['file'] = '/downloads/new';
+      cache.save();
+      await expectLater(cache.flush(), throwsA(isA<SqliteException>()));
+      expect(cache.lastError, isA<SqliteException>());
+      final previous = FrontendCache(db);
+      await previous.open('first-profile');
+      expect(previous.hiddenChats, {'original'});
+      expect(previous.filePaths, isEmpty);
+      sqlite.execute('DROP TRIGGER fail_cache');
+      sqlite.close();
+      cache.save();
+      await cache.flush();
+      expect(cache.lastError, isNull);
+      await previous.open('first-profile');
+      expect(previous.hiddenChats, {'original', 'new'});
+      expect(previous.filePaths['file'], '/downloads/new');
+      expect(await db.load(), hasLength(11));
+      previous.dispose();
+    },
+  );
+}

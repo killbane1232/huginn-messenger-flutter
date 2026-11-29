@@ -56,8 +56,6 @@ class _HuginnAppState extends State<HuginnApp> {
   String? _pendingNotificationChatId;
   bool _notificationNavigationScheduled = false;
   StreamSubscription<AppEvent>? _eventSub;
-  final Set<String> _notifiedMessageKeys = {};
-  final List<String> _notifiedMessageOrder = [];
 
   @override
   void initState() {
@@ -126,14 +124,7 @@ class _HuginnAppState extends State<HuginnApp> {
         ? msg.msgId
         : '${msg.from}\u0000$chatId\u0000${msg.timestamp.toUtc().microsecondsSinceEpoch}'
               '\u0000${msg.text}';
-    if (!_notifiedMessageKeys.add(key)) return false;
-
-    _notifiedMessageOrder.add(key);
-    const maxRememberedMessages = 256;
-    if (_notifiedMessageOrder.length > maxRememberedMessages) {
-      _notifiedMessageKeys.remove(_notifiedMessageOrder.removeAt(0));
-    }
-    return true;
+    return _service.markMessageForNotification(key);
   }
 
   String _notificationChatName(String chatId, String senderId) {
@@ -585,6 +576,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _lastMessages.addAll(widget.service.messagePreviews);
     _hiddenChatIds = widget.service.getHiddenChatIds();
     _peersSub = widget.service.peersStream.listen((peers) {
       if (!mounted || _searching) return;
@@ -596,6 +588,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     _eventSub = widget.service.events.listen((event) {
       if (mounted && event is MessageDeletedEvent) {
+        widget.service.forgetMessagePreview(event.chatId);
         _previewVersions.update(event.chatId, (v) => v + 1, ifAbsent: () => 1);
         setState(() => _lastMessages.remove(event.chatId));
         unawaited(_loadMessagePreviews(refresh: true));
@@ -637,6 +630,7 @@ class _HomeScreenState extends State<HomeScreen> {
     for (final peerId in peerIds) {
       if (!_loadedMessagePreviews.add(peerId) && !refresh) continue;
       final version = _previewVersions[peerId] ?? 0;
+      final previous = _lastMessages[peerId];
       final messages = await widget.service.getMessagesPaginated(
         peerId,
         limit: 1,
@@ -645,6 +639,9 @@ class _HomeScreenState extends State<HomeScreen> {
       if ((_previewVersions[peerId] ?? 0) != version) continue;
       if (messages.isNotEmpty) {
         _rememberLastMessage(peerId, messages.last);
+      } else if (identical(_lastMessages[peerId], previous)) {
+        widget.service.forgetMessagePreview(peerId);
+        setState(() => _lastMessages.remove(peerId));
       }
     }
   }
@@ -656,6 +653,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     setState(() => _lastMessages[chatId] = message);
+    widget.service.rememberMessagePreview(chatId, message);
   }
 
   @override
@@ -1095,6 +1093,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _loadedMessagePreviews.remove(chatId);
       _previewVersions[chatId] = (_previewVersions[chatId] ?? 0) + 1;
     });
+    widget.service.forgetMessagePreview(chatId);
   }
 }
 

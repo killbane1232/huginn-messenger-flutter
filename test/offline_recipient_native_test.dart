@@ -4,6 +4,7 @@ import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/src/services/messenger_service.dart';
+import 'package:huginn_messenger/src/services/frontend_database.dart';
 
 Future<void> _serveDirectory(SendPort output) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -56,10 +57,15 @@ void main() {
       final directory = await Directory.systemTemp.createTemp(
         'huginn-offline-',
       );
-      var service = MessengerService();
+      var service = MessengerService(
+        frontendDatabase: FrontendDatabase(
+          path: '${directory.path}/frontend.sqlite',
+        ),
+      );
       final client = HttpClient();
       addTearDown(() async {
         service.dispose();
+        await service.flushFrontendCache();
         client.close(force: true);
         server.kill(priority: Isolate.immediate);
         port.close();
@@ -80,8 +86,13 @@ void main() {
       final response = await request.close();
       await response.drain<void>();
       service.dispose();
+      await service.flushFrontendCache();
 
-      service = MessengerService();
+      service = MessengerService(
+        frontendDatabase: FrontendDatabase(
+          path: '${directory.path}/frontend.sqlite',
+        ),
+      );
       expect(await service.init(dbPath: dbPath), isTrue);
       final restored = service.getPeers().singleWhere(
         (p) => p.key == recipient.key,
@@ -104,10 +115,19 @@ void main() {
       expect(messages.every((message) => !message.sendFailed), isTrue);
       expect(messages.last.files.single.filePath, attachment.path);
       service.dispose();
+      await service.flushFrontendCache();
 
-      service = MessengerService();
+      service = MessengerService(
+        frontendDatabase: FrontendDatabase(
+          path: '${directory.path}/frontend.sqlite',
+        ),
+      );
       expect(await service.init(dbPath: dbPath), isTrue);
       expect(await service.getMessages(recipient.key), hasLength(2));
+      expect(
+        service.filePaths[messages.last.files.single.fileId],
+        attachment.path,
+      );
       server.kill(priority: Isolate.immediate);
       expect(service.sendMessage(recipient.key, 'directory is down'), isTrue);
       final retained = await service.getMessages(recipient.key);

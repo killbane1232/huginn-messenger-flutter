@@ -125,6 +125,42 @@ void main() {
     expect(service.deletedChats, isEmpty);
   }
 
+  testWidgets(
+    'cached preview appears before history and an empty response clears it',
+    (tester) async {
+      service.peerList = [alice];
+      service.rememberMessagePreview(
+        alice.key,
+        _message(alice, 'Cached preview', '2026-11-29T10:00:00Z'),
+      );
+      final pending = Completer<List<ChatMessage>>();
+      service.pendingHistory[alice.key] = pending;
+      await showHome(tester);
+      expect(find.text('Cached preview'), findsOneWidget);
+      pending.complete([]);
+      await tester.pumpAndSettle();
+      expect(find.text('Cached preview'), findsNothing);
+      expect(service.messagePreviews, isEmpty);
+    },
+  );
+
+  testWidgets('delayed empty history cannot clear a newer live preview', (
+    tester,
+  ) async {
+    service.peerList = [alice];
+    final pending = Completer<List<ChatMessage>>();
+    service.pendingHistory[alice.key] = pending;
+    await showHome(tester);
+    service.messageEvents.add(
+      MessageEvent(_message(alice, 'New arrival', '2026-11-29T10:00:00Z')),
+    );
+    await tester.pumpAndSettle();
+    pending.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.text('New arrival'), findsOneWidget);
+    expect(service.messagePreviews[alice.key]!.text, 'New arrival');
+  });
+
   testWidgets('long press offers deletion and cancellation keeps history', (
     tester,
   ) async {

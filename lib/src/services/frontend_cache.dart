@@ -19,6 +19,7 @@ class FrontendCache {
   final Map<String, ChatMessage> previews = {};
   final Map<String, String> filePaths = {};
   final Set<String> hiddenChats = {};
+  final Set<String> unreadChats = {};
   final Set<String> deletedMessages = {};
   final List<String> notifiedMessages = [];
   String? _scope;
@@ -69,6 +70,8 @@ class FrontendCache {
     );
     filePaths.addAll(map('file_paths').cast<String, String>());
     hiddenChats.addAll(list('hidden_chats').cast<String>());
+    unreadChats.addAll(list('unread_chats').cast<String>());
+    unreadChats.removeAll(hiddenChats);
     deletedMessages.addAll(list('deleted_messages').cast<String>());
     notifiedMessages.addAll(list('notified_messages').cast<String>());
     _scope = scope;
@@ -87,6 +90,7 @@ class FrontendCache {
     previews.clear();
     filePaths.clear();
     hiddenChats.clear();
+    unreadChats.clear();
     deletedMessages.clear();
     notifiedMessages.clear();
   }
@@ -102,6 +106,7 @@ class FrontendCache {
       ),
       'file_paths': jsonEncode(filePaths),
       'hidden_chats': jsonEncode(hiddenChats.toList()),
+      'unread_chats': jsonEncode(unreadChats.toList()),
       'deleted_messages': jsonEncode(deletedMessages.toList()),
       'notified_messages': jsonEncode(notifiedMessages),
     };

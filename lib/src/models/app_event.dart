@@ -23,6 +23,11 @@ class MessageEvent extends AppEvent {
   MessageEvent(this.message) : super('message');
 }
 
+class ChatReadStateChangedEvent extends AppEvent {
+  final String chatId;
+  ChatReadStateChangedEvent(this.chatId) : super('chat_read_state_changed');
+}
+
 class MessageDeletedEvent extends AppEvent {
   final String chatId;
   final String msgId;

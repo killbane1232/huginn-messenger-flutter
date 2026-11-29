@@ -7,6 +7,7 @@ import 'package:huginn_messenger/huginn_messenger.dart';
 import 'package:huginn_messenger/main.dart';
 
 class _FakeMessengerService extends MessengerService {
+  StreamSubscription<AppEvent>? _serviceEvents;
   final peerEvents = StreamController<List<Peer>>.broadcast();
   final messageEvents = StreamController<AppEvent>.broadcast();
   List<Peer> peerList = [];
@@ -18,6 +19,17 @@ class _FakeMessengerService extends MessengerService {
   final history = <String, ChatMessage>{};
   final historyRequests = <({String peerId, int limit, int offset})>[];
   final pendingHistory = <String, Completer<List<ChatMessage>>>{};
+
+  @override
+  String get currentUsername => 'me';
+
+  @override
+  String get currentUserId => 'my-key';
+
+  void receive(ChatMessage message) {
+    markMessageUnread(message);
+    messageEvents.add(MessageEvent(message));
+  }
 
   @override
   List<Peer> get peers => peerList;
@@ -44,7 +56,10 @@ class _FakeMessengerService extends MessengerService {
   Stream<List<Peer>> get peersStream => peerEvents.stream;
 
   @override
-  Stream<AppEvent> get events => messageEvents.stream;
+  Stream<AppEvent> get events {
+    _serviceEvents ??= super.events.listen(messageEvents.add);
+    return messageEvents.stream;
+  }
 
   @override
   List<Peer> searchPeers(String query) => searchResults;
@@ -67,6 +82,7 @@ class _FakeMessengerService extends MessengerService {
 
   @override
   void dispose() {
+    _serviceEvents?.cancel();
     peerEvents.close();
     messageEvents.close();
     super.dispose();
@@ -124,6 +140,132 @@ void main() {
     expect(find.text('Delete chat?'), findsOneWidget);
     expect(service.deletedChats, isEmpty);
   }
+
+  Finder unread(String chatId) => find.byKey(ValueKey('unread:$chatId'));
+
+  testWidgets(
+    'incoming peer and group messages show dots without changing presence',
+    (tester) async {
+      service.peerList = [alice, charlie];
+      service.groupList = [GroupChat(uid: 'group-id', name: 'Friends')];
+      await showHome(tester);
+      expect(unread(alice.key), findsNothing);
+      service.receive(_message(alice, 'Hello', '2026-11-29T10:00:00Z'));
+      service.receive(
+        _message(charlie, 'Online hello', '2026-11-29T10:01:00Z'),
+      );
+      service.receive(
+        _message(
+          alice,
+          'Group hello',
+          '2026-11-29T10:02:00Z',
+          chatId: 'group-id',
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final id in [alice.key, charlie.key, 'group-id']) {
+        expect(unread(id), findsOneWidget);
+        expect(tester.getSize(unread(id)), const Size(10, 10));
+        expect(
+          find.descendant(of: unread(id), matching: find.byType(Text)),
+          findsNothing,
+        );
+      }
+      expect(find.text('online'), findsOneWidget);
+      expect(find.byIcon(Icons.chevron_right), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('group-id')));
+      await tester.pumpAndSettle();
+      expect(service.hasUnreadMessages('group-id'), isFalse);
+      expect(service.hasUnreadMessages(alice.key), isTrue);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(unread('group-id'), findsNothing);
+      expect(unread(alice.key), findsOneWidget);
+    },
+  );
+
+  testWidgets('history and own message identities do not mark chats unread', (
+    tester,
+  ) async {
+    service.peerList = [alice];
+    service.history[alice.key] = _message(
+      alice,
+      'Old history',
+      '2026-11-29T09:00:00Z',
+    );
+    await showHome(tester);
+    expect(unread(alice.key), findsNothing);
+    for (final sender in ['me', 'my-key', 'me:my-key']) {
+      service.receive(
+        _message(alice, 'Sent', '2026-11-29T10:00:00Z', from: sender),
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(unread(alice.key), findsNothing);
+    service.receive(_message(alice, 'Incoming', '2026-11-29T10:01:00Z'));
+    service.receive(
+      _message(
+        alice,
+        'Reply from another device',
+        '2026-11-29T10:02:00Z',
+        from: 'me',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(unread(alice.key), findsOneWidget);
+  });
+
+  testWidgets(
+    'unread survives rebuilding home and clears only in the visible active chat',
+    (tester) async {
+      service.peerList = [alice, bob];
+      service.receive(_message(alice, 'Unread', '2026-11-29T10:00:00Z'));
+      await showHome(tester);
+      expect(unread(alice.key), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await showHome(tester);
+      expect(unread(alice.key), findsOneWidget);
+      await tester.tap(find.byKey(ValueKey(alice.key)));
+      await tester.pumpAndSettle();
+      expect(service.hasUnreadMessages(alice.key), isFalse);
+
+      service.receive(_message(alice, 'Visible', '2026-11-29T10:01:00Z'));
+      service.receive(_message(bob, 'Other chat', '2026-11-29T10:02:00Z'));
+      await tester.pumpAndSettle();
+      expect(service.hasUnreadMessages(alice.key), isFalse);
+      expect(service.hasUnreadMessages(bob.key), isTrue);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      service.receive(_message(alice, 'In background', '2026-11-29T10:03:00Z'));
+      await tester.pumpAndSettle();
+      expect(service.hasUnreadMessages(alice.key), isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(service.hasUnreadMessages(alice.key), isFalse);
+
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) =>
+                ChatScreen(service: service, peerId: bob.key, peerName: 'Bob'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(service.hasUnreadMessages(bob.key), isFalse);
+      service.receive(_message(alice, 'Covered chat', '2026-11-29T10:04:00Z'));
+      await tester.pumpAndSettle();
+      expect(service.hasUnreadMessages(alice.key), isTrue);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(service.hasUnreadMessages(alice.key), isFalse);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(unread(alice.key), findsNothing);
+      expect(unread(bob.key), findsNothing);
+    },
+  );
 
   testWidgets(
     'cached preview appears before history and an empty response clears it',

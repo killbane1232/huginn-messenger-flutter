@@ -587,6 +587,10 @@ class _HomeScreenState extends State<HomeScreen> {
       unawaited(_loadMessagePreviews());
     });
     _eventSub = widget.service.events.listen((event) {
+      if (mounted && event is ChatReadStateChangedEvent) {
+        setState(() {});
+        return;
+      }
       if (mounted && event is MessageDeletedEvent) {
         widget.service.forgetMessagePreview(event.chatId);
         _previewVersions.update(event.chatId, (v) => v + 1, ifAbsent: () => 1);
@@ -915,7 +919,7 @@ class _HomeScreenState extends State<HomeScreen> {
           g.name,
           style: const TextStyle(fontWeight: FontWeight.w500),
         ),
-        trailing: const Icon(Icons.chevron_right),
+        trailing: _chatTrailing(g.uid, status: const Icon(Icons.chevron_right)),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         onTap: () async {
           await Navigator.push(
@@ -984,19 +988,25 @@ class _HomeScreenState extends State<HomeScreen> {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
-        trailing: p.online
-            ? Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: Colors.green.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Text(
-                  'online',
-                  style: TextStyle(fontSize: 11, color: Colors.green),
-                ),
-              )
-            : null,
+        trailing: _chatTrailing(
+          p.key,
+          status: p.online
+              ? Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.green.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Text(
+                    'online',
+                    style: TextStyle(fontSize: 11, color: Colors.green),
+                  ),
+                )
+              : null,
+        ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         onTap: () => Navigator.push(
           context,
@@ -1009,6 +1019,32 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget? _chatTrailing(String chatId, {Widget? status}) {
+    if (!widget.service.hasUnreadMessages(chatId)) return status;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (status != null) ...[status, const SizedBox(width: 12)],
+        Tooltip(
+          message: 'Unread messages',
+          excludeFromSemantics: true,
+          child: Semantics(
+            label: 'Unread messages',
+            child: Container(
+              key: ValueKey('unread:$chatId'),
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.primary,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1259,7 +1295,7 @@ class _ForwardTarget {
   });
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final _msgCtrl = TextEditingController();
   final _msgFocus = FocusNode();
   final _scrollCtrl = ScrollController(keepScrollOffset: false);
@@ -1277,13 +1313,37 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadInitial();
     _eventSub = widget.service.events.listen(_onEvent);
     _scrollCtrl.addListener(_onScroll);
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Subscribe to route visibility, including returning from another chat.
+    if (ModalRoute.isCurrentOf(context) ?? true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _markReadIfVisible());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _markReadIfVisible();
+  }
+
+  void _markReadIfVisible() {
+    if (!mounted || _loading) return;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    widget.service.markChatRead(widget.peerId);
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _msgCtrl.dispose();
     _msgFocus.dispose();
     _scrollCtrl.dispose();
@@ -1751,6 +1811,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _appendMessage(ChatMessage message) {
     if (!mounted || _deletedMessageIds.contains(message.msgId)) return;
+    _markReadIfVisible();
     final existing = message.msgId.isEmpty
         ? -1
         : _msgs.indexWhere((item) => item.msgId == message.msgId);
@@ -1817,6 +1878,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _allLoaded = msgs.length < _pageSize;
       _loading = false;
     });
+    _markReadIfVisible();
     // The reversed list starts at the newest message on its first layout.
   }
 

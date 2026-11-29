@@ -57,6 +57,7 @@ void main() {
       cache.previews[message.chatId] = message;
       cache.filePaths['file'] = '/downloads/picture.png';
       cache.hiddenChats.add('hidden');
+      cache.unreadChats.addAll([message.chatId, 'group']);
       cache.deletedMessages.add('deleted');
       cache.notifiedMessages.add('notified');
       cache.save();
@@ -70,6 +71,7 @@ void main() {
       expect(restored.previews[message.chatId]!.toJson(), message.toJson());
       expect(restored.filePaths, cache.filePaths);
       expect(restored.hiddenChats, {'hidden'});
+      expect(restored.unreadChats, {message.chatId, 'group'});
       expect(restored.deletedMessages, {'deleted'});
       expect(restored.notifiedMessages, ['notified']);
       restored.dispose();
@@ -93,19 +95,44 @@ void main() {
       expect({first, second, third}, hasLength(3));
       await cache.open(first);
       cache.hiddenChats.add('private-chat');
+      cache.unreadChats.add('unread-first');
       cache.save();
       // Changing scope while a write is pending must still write to the old one.
       cache.reset(second);
+      expect(cache.unreadChats, isEmpty);
       cache.hiddenChats.add('other-chat');
+      cache.unreadChats.add('unread-second');
       cache.save();
       await cache.flush();
       await cache.open(first);
       expect(cache.hiddenChats, {'private-chat'});
+      expect(cache.unreadChats, {'unread-first'});
       await cache.open(second);
       expect(cache.hiddenChats, {'other-chat'});
+      expect(cache.unreadChats, {'unread-second'});
       await cache.open(third);
       expect(cache.hiddenChats, isEmpty);
       expect(cache.previews, isEmpty);
+      expect(cache.unreadChats, isEmpty);
+    },
+  );
+
+  test(
+    'older snapshots default to read and clearing unread survives restart',
+    () async {
+      await db.writeCache('older-profile', {'hidden_chats': '[]'});
+      await cache.open('older-profile');
+      expect(cache.unreadChats, isEmpty);
+      cache.unreadChats.addAll(['alice', 'group']);
+      cache.save();
+      await cache.flush();
+      await cache.open('older-profile');
+      expect(cache.unreadChats, {'alice', 'group'});
+      cache.unreadChats.remove('alice');
+      cache.save();
+      await cache.flush();
+      await cache.open('older-profile');
+      expect(cache.unreadChats, {'group'});
     },
   );
 

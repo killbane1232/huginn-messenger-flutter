@@ -79,6 +79,7 @@ class MessengerService {
         ..addAll(hidden);
       for (final id in hidden) {
         _cache.previews.remove(id);
+        markChatRead(id);
       }
       _cache.save();
     } catch (_) {
@@ -96,6 +97,7 @@ class MessengerService {
       if (result['status'] != 'ok') return false;
       _hiddenChatIds.add(chatId);
       _cache.previews.remove(chatId);
+      markChatRead(chatId);
       _cache.save();
       return true;
     } catch (_) {
@@ -341,6 +343,7 @@ class MessengerService {
             _hiddenChatIds.remove(msg.chatId);
             rememberMessagePreview(msg.chatId, msg);
           }
+          markMessageUnread(msg);
           _eventCtrl.add(MessageEvent(msg));
         }
       } else if (type == 'file_ready' && raw != null) {
@@ -639,6 +642,33 @@ class MessengerService {
     _currentUserId ?? '',
     _currentUsername ?? '',
   );
+
+  bool hasUnreadMessages(String chatId) => _cache.unreadChats.contains(chatId);
+
+  /// Track live arrivals only; loading history or previews must not mark a chat.
+  void markMessageUnread(ChatMessage message) {
+    final username = currentUsername;
+    if (message.chatId.isEmpty ||
+        message.from.isEmpty ||
+        message.from == currentUserId ||
+        message.from == username ||
+        (username != null && message.from.startsWith('$username:')) ||
+        _hiddenChatIds.contains(message.chatId) ||
+        _deletedMessageIds.contains(message.msgId)) {
+      return;
+    }
+    if (_cache.unreadChats.add(message.chatId)) {
+      _cache.save();
+      _eventCtrl.add(ChatReadStateChangedEvent(message.chatId));
+    }
+  }
+
+  void markChatRead(String chatId) {
+    if (_cache.unreadChats.remove(chatId)) {
+      _cache.save();
+      _eventCtrl.add(ChatReadStateChangedEvent(chatId));
+    }
+  }
 
   void rememberMessagePreview(String chatId, ChatMessage message) {
     if (_hiddenChatIds.contains(chatId) ||

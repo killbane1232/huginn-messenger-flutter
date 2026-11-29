@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/src/models/config.dart';
 import 'package:huginn_messenger/src/models/muninn_ice_config.dart';
 import 'package:huginn_messenger/src/services/messenger_service.dart';
+import 'package:huginn_messenger/src/services/frontend_database.dart';
 
 // Run with HUGINN_NATIVE_TESTS=1 and LD_LIBRARY_PATH pointing to a rebuilt core.
 // A separate isolate keeps HTTP responsive during synchronous native calls.
@@ -52,11 +53,16 @@ void main() {
         1,
       ));
       final directory = await Directory.systemTemp.createTemp('huginn-config-');
-      var service = MessengerService();
+      var service = MessengerService(
+        frontendDatabase: FrontendDatabase(
+          path: '${directory.path}/frontend.sqlite',
+        ),
+      );
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       addTearDown(() async {
         service.dispose();
+        await service.flushFrontendCache();
         messenger.setMockMessageHandler('flutter/assets', null);
         rootBundle.evict('assets/config.json');
         first.kill(priority: Isolate.immediate);
@@ -90,7 +96,9 @@ void main() {
             message.lengthInBytes,
           ),
         );
-        if (key != 'assets/config.json') return null;
+        if (key != 'assets/config.json') {
+          return ByteData.sublistView(await File(key).readAsBytes());
+        }
         return ByteData.sublistView(
           Uint8List.fromList(
             utf8.encode(
@@ -199,8 +207,17 @@ void main() {
       await firstEvents.moveNext().timeout(const Duration(seconds: 10));
       expect(firstEvents.current, 'bob');
 
+      await service.getMessagesPaginated(group.uid, limit: 1);
+      expect(service.messagePreviews[group.uid]!.text, 'durably queued');
+      expect(service.markMessageForNotification('already-notified'), isTrue);
+
       service.dispose();
-      service = MessengerService();
+      await service.flushFrontendCache();
+      service = MessengerService(
+        frontendDatabase: FrontendDatabase(
+          path: '${directory.path}/frontend.sqlite',
+        ),
+      );
       rootBundle.evict('assets/config.json');
       messenger.setMockMessageHandler(
         'flutter/assets',
@@ -208,6 +225,8 @@ void main() {
             throw StateError('Saved address must not read bootstrap config'),
       );
       expect(await service.init(dbPath: dbPath), isTrue);
+      expect(service.messagePreviews[group.uid]!.text, 'durably queued');
+      expect(service.markMessageForNotification('already-notified'), isFalse);
       expect(service.config.muninnAddr, firstAddress);
       expect(service.config.muninnServers, isEmpty);
       expect(service.config.muninnIce.keys, [firstAddress]);
@@ -235,8 +254,14 @@ void main() {
       expect(service.deleteChat(group.uid), isTrue);
       expect(await service.getMessages(group.uid), isEmpty);
       expect(service.getHiddenChatIds(), contains(group.uid));
+      expect(service.messagePreviews, isNot(contains(group.uid)));
       service.dispose();
-      service = MessengerService();
+      await service.flushFrontendCache();
+      service = MessengerService(
+        frontendDatabase: FrontendDatabase(
+          path: '${directory.path}/frontend.sqlite',
+        ),
+      );
       expect(await service.init(dbPath: dbPath), isTrue);
       expect(await service.getMessages(group.uid), isEmpty);
       expect(await service.getMessages('unknown-recipient'), isEmpty);

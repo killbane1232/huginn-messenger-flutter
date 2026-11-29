@@ -14,28 +14,18 @@ void main() {
 
   StickerLibrary open() => StickerLibrary(store: FrontendDatabase(path: path));
 
-  List<Map<String, dynamic>> defaults() {
-    final db = sqlite3.open('assets/frontend.sqlite', mode: OpenMode.readOnly);
-    try {
-      return [
-        for (final row in db.select(
-          'SELECT id, name FROM sticker_categories ORDER BY position',
-        ))
-          {
-            'name': row['name'],
-            'stickers': db
-                .select(
-                  'SELECT text FROM stickers WHERE category_id = ? ORDER BY position',
-                  [row['id']],
-                )
-                .map((sticker) => sticker['text'] as String)
-                .toList(),
-          },
-      ];
-    } finally {
-      db.close();
-    }
-  }
+  List<Map<String, dynamic>> defaults() =>
+      (jsonDecode(
+                File('assets/default_stickers.json').readAsStringSync(),
+              )['categories']
+              as List)
+          .map(
+            (value) => {
+              'name': value['name'],
+              'stickers': List<String>.from(value['stickers'] as List),
+            },
+          )
+          .toList();
 
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('huginn-stickers-');
@@ -47,7 +37,7 @@ void main() {
     await directory.delete(recursive: true);
   });
 
-  test('bundled database contains every original sticker and folder', () async {
+  test('migrations create every original sticker and folder', () async {
     await library.load();
     expect(library.categories, hasLength(11));
     expect(library.categories.expand((c) => c.stickers), hasLength(295));
@@ -316,8 +306,11 @@ void main() {
         expect(await legacy.readAsString(), invalid);
         final db = sqlite3.open(path);
         try {
-          expect(db.select('SELECT * FROM stickers'), hasLength(295));
-          expect(db.select('SELECT * FROM frontend_metadata'), isEmpty);
+          expect(db.select('PRAGMA user_version').single.values.single, 0);
+          expect(
+            db.select("SELECT name FROM sqlite_master WHERE type = 'table'"),
+            isEmpty,
+          );
         } finally {
           db.close();
         }
@@ -345,6 +338,155 @@ void main() {
       } finally {
         check.close();
       }
+    },
+  );
+
+  test(
+    'version 1 upgrade preserves modified stickers, IDs and unrelated data',
+    () async {
+      await File('test/fixtures/frontend_v1.sqlite').copy(path);
+      final old = sqlite3.open(path);
+      old.execute('PRAGMA foreign_keys = ON');
+      old.execute(
+        "INSERT INTO frontend_metadata VALUES ('stickers_initialized', '1')",
+      );
+      old.execute("DELETE FROM sticker_categories WHERE name = 'Радость'");
+      old.execute(
+        "INSERT INTO sticker_categories (id, name, position) VALUES (99, 'Мои', 99)",
+      );
+      const art = '  мой стикер\n  ☆  ';
+      old.execute(
+        'INSERT INTO stickers (category_id, text, position) VALUES (99, ?, 0)',
+        [art],
+      );
+      old.execute('CREATE TABLE user_data (value TEXT)');
+      old.execute("INSERT INTO user_data VALUES ('keep')");
+      final rows = old
+          .select('SELECT * FROM sticker_categories ORDER BY position')
+          .map((r) => Map<String, Object?>.of(r))
+          .toList();
+      old.close();
+      // An already migrated DB must never read the old JSON again.
+      await File('${directory.path}/stickers.json').writeAsString('{obsolete');
+      await library.load();
+      expect(library.categories.last.stickers, [art]);
+      expect(library.categories.any((c) => c.name == 'Радость'), isFalse);
+      final db = sqlite3.open(path);
+      try {
+        expect(
+          db.select('PRAGMA user_version').single.values.single,
+          FrontendDatabase.schemaVersion,
+        );
+        expect(
+          db
+              .select('SELECT * FROM sticker_categories ORDER BY position')
+              .map((r) => Map<String, Object?>.of(r)),
+          rows,
+        );
+        expect(db.select('SELECT * FROM user_data').single['value'], 'keep');
+        expect(db.select('PRAGMA foreign_key_check'), isEmpty);
+        expect(db.select('SELECT * FROM frontend_cache'), isEmpty);
+      } finally {
+        db.close();
+      }
+      await FrontendDatabase(path: path).initialize();
+      expect((await FrontendDatabase(path: path).load()).last.stickers, [art]);
+    },
+  );
+
+  test(
+    'version 1 with all stickers deleted stays empty after upgrade',
+    () async {
+      await File('test/fixtures/frontend_v1.sqlite').copy(path);
+      final old = sqlite3.open(path);
+      old.execute('PRAGMA foreign_keys = ON');
+      old.execute(
+        "INSERT INTO frontend_metadata VALUES ('stickers_initialized', '1')",
+      );
+      old.execute('DELETE FROM sticker_categories');
+      old.close();
+      await library.load();
+      expect(library.categories, isEmpty);
+      final reopened = open();
+      addTearDown(reopened.dispose);
+      await reopened.load();
+      expect(reopened.categories, isEmpty);
+    },
+  );
+
+  test(
+    'migration failure keeps version and user tables intact and can retry',
+    () async {
+      await File('test/fixtures/frontend_v1.sqlite').copy(path);
+      final old = sqlite3.open(path);
+      old.execute(
+        "INSERT INTO frontend_metadata VALUES ('stickers_initialized', '1')",
+      );
+      old.execute('CREATE TABLE frontend_cache (important TEXT)');
+      old.execute("INSERT INTO frontend_cache VALUES ('keep')");
+      old.close();
+      final store = FrontendDatabase(path: path);
+      await expectLater(store.initialize(), throwsA(isA<SqliteException>()));
+      final check = sqlite3.open(path);
+      expect(check.select('PRAGMA user_version').single.values.single, 1);
+      expect(
+        check.select('SELECT * FROM frontend_cache').single['important'],
+        'keep',
+      );
+      expect(check.select('SELECT * FROM stickers'), hasLength(295));
+      check.execute('DROP TABLE frontend_cache');
+      check.close();
+      await store.initialize();
+      expect(await store.readCache('profile'), isEmpty);
+    },
+  );
+
+  test(
+    'nonempty unversioned and corrupt databases are never recreated',
+    () async {
+      final old = sqlite3.open(path);
+      old.execute('CREATE TABLE important_data (value TEXT)');
+      old.execute("INSERT INTO important_data VALUES ('keep')");
+      old.close();
+      await expectLater(library.load(), throwsFormatException);
+      final check = sqlite3.open(path);
+      expect(
+        check.select('SELECT * FROM important_data').single['value'],
+        'keep',
+      );
+      expect(check.select('PRAGMA user_version').single.values.single, 0);
+      check.close();
+      final corruptPath = '${directory.path}/corrupt.sqlite';
+      await File(corruptPath).writeAsString('corrupt user database');
+      await expectLater(
+        FrontendDatabase(path: corruptPath).initialize(),
+        throwsA(isA<SqliteException>()),
+      );
+      expect(await File(corruptPath).readAsString(), 'corrupt user database');
+    },
+  );
+
+  test(
+    'concurrent initialization and cache writes never replace sticker data',
+    () async {
+      final a = FrontendDatabase(path: path);
+      final b = FrontendDatabase(path: path);
+      await Future.wait([a.initialize(), b.initialize()]);
+      await library.addSticker(
+        text: 'мой',
+        categoryName: 'Мои',
+        createCategory: true,
+      );
+      await Future.wait([
+        a.writeCache('one', {'peers': '[]'}),
+        b.writeCache('two', {'peers': '[1]'}),
+        library.addCategory('Пустая'),
+      ]);
+      expect(await a.readCache('one'), {'peers': '[]'});
+      expect(await a.readCache('two'), {'peers': '[1]'});
+      final reopened = await b.load();
+      expect(reopened[11].stickers, ['мой']);
+      expect(reopened.last.name, 'Пустая');
     },
   );
 }

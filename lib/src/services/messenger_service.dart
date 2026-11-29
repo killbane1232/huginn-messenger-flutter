@@ -13,15 +13,24 @@ import '../models/group_chat.dart';
 import '../models/file_download.dart';
 import '../ffi/messenger_bridge.dart' as bridge;
 import 'event_poller.dart';
+import 'frontend_cache.dart';
+import 'frontend_database.dart';
 import 'sticker_library.dart';
 
 const _uuid = Uuid();
 
 class MessengerService {
-  MessengerService({StickerLibrary? stickers})
-    : stickers = stickers ?? StickerLibrary();
+  MessengerService({
+    StickerLibrary? stickers,
+    FrontendDatabase? frontendDatabase,
+  }) : frontendDatabase = frontendDatabase ?? FrontendDatabase(),
+       _providedStickers = stickers;
 
-  final StickerLibrary stickers;
+  final FrontendDatabase frontendDatabase;
+  final StickerLibrary? _providedStickers;
+  late final StickerLibrary stickers =
+      _providedStickers ?? StickerLibrary(store: frontendDatabase);
+  late final FrontendCache _cache = FrontendCache(frontendDatabase);
   int _handle = 0;
   String? _currentUserId;
   String? _currentUsername;
@@ -33,10 +42,15 @@ class MessengerService {
   final _eventCtrl = StreamController<AppEvent>.broadcast();
   final _peersCtrl = StreamController<List<Peer>>.broadcast();
   AppConfig _config = AppConfig();
-  List<Peer> _lastPeers = [];
-  Set<String> _hiddenChatIds = {};
-  final Map<String, String> _filePaths = {};
-  final Set<String> _deletedMessageIds = {};
+  List<Peer> get _lastPeers => _cache.peers;
+  set _lastPeers(List<Peer> value) => _cache.peers = value;
+  Set<String> get _hiddenChatIds => _cache.hiddenChats;
+  Map<String, String> get _filePaths => _cache.filePaths;
+  Set<String> get _deletedMessageIds => _cache.deletedMessages;
+  Map<String, ChatMessage> get messagePreviews =>
+      Map.unmodifiable(_cache.previews);
+  Future<void> flushFrontendCache() => _cache.flush();
+  Object? get frontendCacheError => _cache.lastError;
 
   bool get isReady => _handle > 0;
   String? get currentUserId => _currentUserId;
@@ -54,12 +68,19 @@ class MessengerService {
   Map<String, String> get filePaths => _filePaths;
 
   Set<String> getHiddenChatIds() {
-    if (_handle <= 0) return {};
+    if (_handle <= 0) return Set.unmodifiable(_hiddenChatIds);
     try {
-      _hiddenChatIds =
+      final hidden =
           (jsonDecode(bridge.messengerGetHiddenChats(_handle)) as List)
               .cast<String>()
               .toSet();
+      _hiddenChatIds
+        ..clear()
+        ..addAll(hidden);
+      for (final id in hidden) {
+        _cache.previews.remove(id);
+      }
+      _cache.save();
     } catch (_) {
       // Keep the last known state if the native store is temporarily unavailable.
     }
@@ -74,6 +95,8 @@ class MessengerService {
               as Map<String, dynamic>;
       if (result['status'] != 'ok') return false;
       _hiddenChatIds.add(chatId);
+      _cache.previews.remove(chatId);
+      _cache.save();
       return true;
     } catch (_) {
       return false;
@@ -86,33 +109,39 @@ class MessengerService {
     try {
       final data = jsonDecode(r) as Map<String, dynamic>;
       if (data.containsKey('error')) return null;
-      return GroupChat.fromJson(data);
+      final group = GroupChat.fromJson(data);
+      getGroups();
+      return group;
     } catch (_) {
       return null;
     }
   }
 
   List<GroupChat> getGroups() {
-    if (_handle <= 0) return [];
+    if (_handle <= 0) return List.unmodifiable(_cache.groups);
     final r = bridge.messengerGetGroups(_handle);
     try {
-      return (jsonDecode(r) as List)
+      _cache.groups = (jsonDecode(r) as List)
           .map((e) => GroupChat.fromJson(e as Map<String, dynamic>))
           .toList();
+      _cache.save();
+      return List.unmodifiable(_cache.groups);
     } catch (_) {
-      return [];
+      return List.unmodifiable(_cache.groups);
     }
   }
 
   List<Peer> getPeers() {
-    if (_handle <= 0) return [];
+    if (_handle <= 0) return List.unmodifiable(_lastPeers);
     final r = bridge.messengerGetPeers(_handle);
     try {
-      return (jsonDecode(r) as List)
+      _lastPeers = (jsonDecode(r) as List)
           .map((e) => Peer.fromJson(e as Map<String, dynamic>))
           .toList();
+      _cache.save();
+      return List.unmodifiable(_lastPeers);
     } catch (_) {
-      return [];
+      return List.unmodifiable(_lastPeers);
     }
   }
 
@@ -138,7 +167,7 @@ class MessengerService {
     if (_handle <= 0) return false;
     final r = bridge.messengerApplyReloginSignature(_handle, signature);
     if (!r.contains('"ok"')) return false;
-    return _recreate(_currentUsername ?? _config.username);
+    return _recreate(_currentUsername ?? _config.username, resetCache: true);
   }
 
   Future<bool> init({
@@ -173,6 +202,12 @@ class MessengerService {
     username ??= _uuid.v4();
     dbPath ??= await _defaultDbPath();
     _dbPath = dbPath;
+    try {
+      await frontendDatabase.initialize();
+    } catch (_) {
+      _setMuninnConnectionState(MuninnConnectionState.disconnected);
+      return false;
+    }
     _handle = bridge.messengerCreate(
       username,
       muninnAddr,
@@ -229,6 +264,16 @@ class MessengerService {
     }
     _loadMe();
     _loadConfig();
+    try {
+      await _cache.open(_cacheScope);
+    } catch (_) {
+      bridge.messengerDestroy(_handle);
+      _handle = 0;
+      _setMuninnConnectionState(MuninnConnectionState.disconnected);
+      return false;
+    }
+    getHiddenChatIds();
+    getGroups();
     loadPeers();
     _startPolling();
     return true;
@@ -244,6 +289,7 @@ class MessengerService {
 
   void dispose() {
     stickers.dispose();
+    _cache.dispose();
     _pollTimer?.cancel();
     if (_handle > 0) {
       bridge.messengerDestroy(_handle);
@@ -284,11 +330,17 @@ class MessengerService {
             .map((e) => Peer.fromJson(e as Map<String, dynamic>))
             .toList();
         _lastPeers = list;
+        _cache.save();
         _peersCtrl.add(list);
         _eventCtrl.add(PeersEvent(list));
       } else if (type == 'message' && raw != null) {
         final msg = ChatMessage.fromJson(raw as Map<String, dynamic>);
         if (!_deletedMessageIds.contains(msg.msgId)) {
+          _rememberFilePaths([msg]);
+          if (msg.chatId.isNotEmpty) {
+            _hiddenChatIds.remove(msg.chatId);
+            rememberMessagePreview(msg.chatId, msg);
+          }
           _eventCtrl.add(MessageEvent(msg));
         }
       } else if (type == 'file_ready' && raw != null) {
@@ -299,6 +351,7 @@ class MessengerService {
         final senderId = m['sender_id'] as String? ?? '';
         if (fileId.isNotEmpty && filePath.isNotEmpty) {
           _filePaths[fileId] = filePath;
+          _cache.save();
           _eventCtrl.add(
             FileReadyEvent(
               fileId: fileId,
@@ -342,6 +395,7 @@ class MessengerService {
         _lastPeers = (jsonDecode(json) as List)
             .map((e) => Peer.fromJson(e as Map<String, dynamic>))
             .toList();
+        _cache.save();
         _peersCtrl.add(_lastPeers);
       } catch (_) {}
     }
@@ -367,9 +421,11 @@ class MessengerService {
     final json = bridge.messengerGetMessages(_handle, peerId);
     if (json.isEmpty) return [];
     try {
-      return (jsonDecode(json) as List)
+      final messages = (jsonDecode(json) as List)
           .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
           .toList();
+      _rememberFilePaths(messages);
+      return messages;
     } catch (_) {
       return [];
     }
@@ -392,6 +448,14 @@ class MessengerService {
       final list = (jsonDecode(json) as List)
           .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
           .toList();
+      _rememberFilePaths(list);
+      if (offset == 0) {
+        if (list.isEmpty) {
+          forgetMessagePreview(peerId);
+        } else {
+          rememberMessagePreview(peerId, list.first);
+        }
+      }
       return list.reversed.toList();
     } catch (_) {
       return [];
@@ -435,7 +499,13 @@ class MessengerService {
     final response = bridge.messengerRetryMessage(_handle, msgId);
     if (!_acceptSendResult(response)) return null;
     final result = jsonDecode(response) as Map<String, dynamic>;
-    return ChatMessage.fromJson(result['message'] as Map<String, dynamic>);
+    final message = ChatMessage.fromJson(
+      result['message'] as Map<String, dynamic>,
+    );
+    if (message.chatId.isNotEmpty) {
+      rememberMessagePreview(message.chatId, message);
+    }
+    return message;
   }
 
   bool deleteFailedMessage(String chatId, String msgId) {
@@ -444,6 +514,7 @@ class MessengerService {
     final result = jsonDecode(response) as Map<String, dynamic>;
     if (result['status'] != 'ok') return false;
     _deletedMessageIds.add(msgId);
+    forgetMessagePreview(chatId);
     _eventCtrl.add(MessageDeletedEvent(chatId, msgId));
     return true;
   }
@@ -531,7 +602,7 @@ class MessengerService {
     return saveConfig(newConfig);
   }
 
-  bool _recreate(String username) {
+  bool _recreate(String username, {bool resetCache = false}) {
     if (_handle <= 0 || _dbPath == null || username.isEmpty) return false;
     _pollTimer?.cancel();
     _setMuninnConnectionState(MuninnConnectionState.connecting);
@@ -551,13 +622,61 @@ class MessengerService {
       return false;
     }
     _currentUserId = null;
-    _lastPeers = [];
-    _hiddenChatIds = {};
-    _filePaths.clear();
     _loadMe();
     _loadConfig();
+    if (resetCache || _cache.scope != _cacheScope) {
+      _cache.reset(_cacheScope);
+    }
+    getHiddenChatIds();
+    getGroups();
     loadPeers();
     _startPolling();
+    return true;
+  }
+
+  String get _cacheScope => FrontendCache.scopeFor(
+    _dbPath!,
+    _currentUserId ?? '',
+    _currentUsername ?? '',
+  );
+
+  void rememberMessagePreview(String chatId, ChatMessage message) {
+    if (_hiddenChatIds.contains(chatId) ||
+        _deletedMessageIds.contains(message.msgId)) {
+      return;
+    }
+    final previous = _cache.previews[chatId];
+    if (previous != null && message.timestamp.isBefore(previous.timestamp)) {
+      return;
+    }
+    _cache.previews[chatId] = message;
+    _cache.save();
+  }
+
+  void forgetMessagePreview(String chatId) {
+    _cache.previews.remove(chatId);
+    _cache.save();
+  }
+
+  void _rememberFilePaths(Iterable<ChatMessage> messages) {
+    var changed = false;
+    for (final message in messages) {
+      for (final file in message.files) {
+        if (file.fileId.isNotEmpty && file.filePath.isNotEmpty) {
+          _filePaths[file.fileId] = file.filePath;
+          changed = true;
+        }
+      }
+    }
+    if (changed) _cache.save();
+  }
+
+  bool markMessageForNotification(String key) {
+    final notified = _cache.notifiedMessages;
+    if (notified.contains(key)) return false;
+    notified.add(key);
+    if (notified.length > 256) notified.removeAt(0);
+    _cache.save();
     return true;
   }
 }

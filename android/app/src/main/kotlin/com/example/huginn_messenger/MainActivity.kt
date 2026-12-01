@@ -84,6 +84,19 @@ class MainActivity : FlutterActivity() {
                         result.error("INSTALL_FAILED", e.message, null)
                     }
                 }
+                "openUrl" -> {
+                    val uri = call.argument<String>("url")?.let(Uri::parse)
+                    if (uri == null || uri.scheme !in listOf("https", "http", "mailto")) {
+                        result.success(false)
+                    } else {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                }
                 "openFile" -> {
                     val path = call.argument<String>("path")
                     if (path == null) {

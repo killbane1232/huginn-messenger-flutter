@@ -1,3 +1,5 @@
+import 'message_markdown.dart';
+
 class ChatMessage {
   final String from;
   final String chatId;
@@ -126,7 +128,10 @@ class FormattedMessageText {
 
   static String makePreview(String text) {
     final parsed = FormattedMessageText.parse(text);
-    final firstLine = parsed.body.split(RegExp(r'\r?\n')).first.trim();
+    final visible = MessageMarkdown.parse(
+      parsed.body,
+    ).plainText(hideSpoilers: true);
+    final firstLine = visible.split(RegExp(r'\r?\n')).first.trim();
     final normalized = firstLine.replaceAll(RegExp(r'\s+'), ' ');
     final runes = normalized.runes.toList();
     if (runes.length <= 50) return normalized;

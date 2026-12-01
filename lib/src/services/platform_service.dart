@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'messenger_service.dart';
 import 'notification_service.dart';
+import '../models/message_markdown.dart';
 
 class PlatformService {
   static const _androidChannel = MethodChannel(
@@ -118,6 +119,27 @@ class PlatformService {
         return true;
       }
       return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> openUrl(String url) async {
+    if (!MessageMarkdown.isSafeLink(url)) return false;
+    try {
+      if (Platform.isAndroid || Platform.isIOS) {
+        return await _platformChannel.invokeMethod<bool>('openUrl', {
+              'url': url,
+            }) ??
+            false;
+      }
+      final command = Platform.isMacOS
+          ? 'open'
+          : Platform.isWindows
+          ? 'explorer.exe'
+          : 'xdg-open';
+      final result = await Process.run(command, [url]);
+      return result.exitCode == 0;
     } catch (_) {
       return false;
     }

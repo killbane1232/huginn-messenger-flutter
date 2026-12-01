@@ -13,6 +13,8 @@ import 'src/widgets/sticker_picker.dart';
 import 'src/widgets/muninn_ice_dialog.dart';
 import 'src/widgets/muninn_connection_indicator.dart';
 import 'src/widgets/chat_date_separator.dart';
+import 'src/widgets/message_markdown_text.dart';
+import 'src/widgets/message_formatting.dart';
 
 void main() {
   runApp(const HuginnApp());
@@ -2206,8 +2208,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           padding: EdgeInsets.only(
                             top: m.files.isNotEmpty ? 4 : 0,
                           ),
-                          child: Text(
-                            formatted.body,
+                          child: MessageMarkdownText(
+                            key: ValueKey(m.text),
+                            text: formatted.body,
+                            accentColor: own
+                                ? colorScheme.onPrimary
+                                : colorScheme.primary,
                             style: TextStyle(
                               color: own
                                   ? colorScheme.onPrimary
@@ -2421,28 +2427,35 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ),
               const SizedBox(width: 4),
               Expanded(
-                child: TextField(
+                child: MessageFormattingShortcuts(
                   controller: _msgCtrl,
-                  focusNode: _msgFocus,
-                  maxLines: 5,
-                  minLines: 1,
-                  textInputAction: TextInputAction.send,
-                  decoration: InputDecoration(
-                    hintText: 'Type a message...',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
-                      borderSide: BorderSide.none,
+                  child: TextField(
+                    controller: _msgCtrl,
+                    focusNode: _msgFocus,
+                    maxLines: 5,
+                    minLines: 1,
+                    textInputAction: TextInputAction.send,
+                    decoration: InputDecoration(
+                      hintText: 'Type a message...',
+                      suffixIcon: MessageFormattingMenu(
+                        controller: _msgCtrl,
+                        focusNode: _msgFocus,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(24),
+                        borderSide: BorderSide.none,
+                      ),
+                      filled: true,
+                      fillColor: colorScheme.surfaceContainerHighest.withValues(
+                        alpha: 0.5,
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
                     ),
-                    filled: true,
-                    fillColor: colorScheme.surfaceContainerHighest.withValues(
-                      alpha: 0.5,
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 10,
-                    ),
+                    onSubmitted: (_) => _send(),
                   ),
-                  onSubmitted: (_) => _send(),
                 ),
               ),
               const SizedBox(width: 4),

@@ -49,7 +49,7 @@ void main() {
         },
       );
   test(
-    'continues past 12 TCP nodes and 3 RNS attempts until the 25th route works',
+    'measures all 50 nodes and keeps trying RNS until the 25th route works',
     () async {
       var probes = 0;
       final tried = <String>[];
@@ -65,7 +65,7 @@ void main() {
       final selected = await connector.connect(automatic, onStatus: (_) {});
       expect(tried, hasLength(25));
       expect(tried.toSet(), hasLength(25));
-      expect(probes, 36);
+      expect(probes, 50);
       expect(selected.host, tried.last);
       expect((await store.load())!.host, tried.last);
     },
@@ -278,36 +278,156 @@ void main() {
     },
   );
   test(
-    'restarting reuses a saved verified public node before consulting the directory',
+    'saved public node is measured and ranked instead of bypassing faster nodes',
     () async {
       final saved = automatic.withNode(
         host: '1.1.1.1',
         port: 4242,
         name: 'last node',
-        latencyMs: 20,
+        latencyMs: 1,
       );
       await store.save(saved);
-      var fetched = false;
+      final probes = <String>[];
+      final attempts = <String>[];
       final connector = RnsConnector(
         store: store,
         directory: RnsNodeDirectory(
           cacheDirectory: dir,
-          fetch: (_) async {
-            fetched = true;
-            throw StateError('unavailable');
+          fetch: (_) async => response([node('8.8.8.8')]),
+          probe: (n) async {
+            probes.add(n.host);
+            return RnsNodeProbe(
+              n,
+              InternetAddress(n.host),
+              Duration(milliseconds: n.host == '8.8.8.8' ? 10 : 100),
+            );
           },
         ),
         stop: () async {},
-        activate: (_, verify) async {
-          expect(verify, isTrue);
+        activate: (settings, verify) async {
+          expect(probes.toSet(), {'1.1.1.1', '8.8.8.8'});
+          attempts.add(settings.host);
           return true;
         },
       );
-      expect(
-        (await connector.connect(saved, onStatus: (_) {})).host,
-        '1.1.1.1',
+      final result = await connector.connect(saved, onStatus: (_) {});
+      expect(attempts, ['8.8.8.8']);
+      expect(result.nodeLatencyMs, 10);
+    },
+  );
+  test(
+    'directory outage still measures the saved node before RNS verification',
+    () async {
+      final saved = automatic.withNode(
+        host: '1.1.1.1',
+        port: 4242,
+        name: 'last node',
+        latencyMs: 1,
       );
-      expect(fetched, isFalse);
+      await store.save(saved);
+      var probed = false;
+      final connector = RnsConnector(
+        store: store,
+        directory: RnsNodeDirectory(
+          cacheDirectory: dir,
+          fetch: (_) async => throw const SocketException('directory offline'),
+          probe: (n) async {
+            probed = true;
+            return RnsNodeProbe(
+              n,
+              InternetAddress(n.host),
+              const Duration(milliseconds: 40),
+            );
+          },
+        ),
+        stop: () async {},
+        activate: (_, _) async {
+          expect(probed, isTrue);
+          return true;
+        },
+      );
+      final selected = await connector.connect(saved, onStatus: (_) {});
+      expect(selected.host, saved.host);
+      expect(selected.nodeLatencyMs, 40);
+    },
+  );
+  test(
+    'RNS starts after every TCP measurement, in global fastest-to-slowest order',
+    () async {
+      final measured = <String>[];
+      final attempts = <String>[];
+      final statuses = <String>[];
+      final connector = RnsConnector(
+        store: store,
+        directory: RnsNodeDirectory(
+          cacheDirectory: dir,
+          fetch: (_) async =>
+              response(List.generate(30, (i) => node('8.8.4.${i + 1}'))),
+          probe: (n) async {
+            measured.add(n.host);
+            return RnsNodeProbe(
+              n,
+              InternetAddress(n.host),
+              Duration(milliseconds: 1000 - measured.length),
+            );
+          },
+        ),
+        stop: () async {},
+        activate: (settings, verify) async {
+          expect(measured, hasLength(30));
+          attempts.add(settings.host);
+          return attempts.length == 4;
+        },
+      );
+      final selected = await connector.connect(
+        automatic,
+        onStatus: statuses.add,
+      );
+      expect(attempts, orderedEquals(measured.reversed.take(4)));
+      expect(selected.host, attempts.last);
+      expect(
+        statuses.where((s) => s.startsWith('2/2')).first,
+        contains('1/30'),
+      );
+      expect(
+        statuses.where((s) => s.startsWith('2/2')).first,
+        contains('TCP 970 ms'),
+      );
+    },
+  );
+  test(
+    'cancellation during complete TCP measurement leaves the current core running',
+    () async {
+      await store.save(manual);
+      final started = Completer<void>();
+      final release = Completer<RnsNodeProbe?>();
+      var stopped = false;
+      final connector = RnsConnector(
+        store: store,
+        directory: RnsNodeDirectory(
+          cacheDirectory: dir,
+          fetch: (_) async => response([node('8.8.8.8')]),
+          probe: (_) {
+            started.complete();
+            return release.future;
+          },
+        ),
+        stop: () async {
+          stopped = true;
+        },
+        activate: (_, _) async =>
+            fail('Must not start RNS before TCP ranking completes'),
+      );
+      final result = expectLater(
+        connector.connect(automatic, onStatus: (_) {}),
+        throwsA(isA<RnsSearchCancelled>()),
+      );
+      await started.future;
+      connector.cancel();
+      await result;
+      expect(stopped, isFalse);
+      expect((await store.load())!.host, manual.host);
+      release.complete(null);
     },
   );
 }

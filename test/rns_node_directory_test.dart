@@ -101,7 +101,7 @@ void main() {
     },
   );
   test(
-    'ranks each batch, deduplicates, bounds parallel probes and allows retry',
+    'ranks measured connections, deduplicates, bounds parallel probes and allows retry',
     () async {
       final dir = await Directory.systemTemp.createTemp('rns-directory-test-');
       addTearDown(() => dir.delete(recursive: true));
@@ -164,27 +164,24 @@ void main() {
     expect(await collect(directory), isEmpty);
     expect(probes, 100);
   });
-  test(
-    'stopping after a successful batch does not probe later nodes',
-    () async {
-      final dir = await Directory.systemTemp.createTemp('rns-batch-stop-');
-      addTearDown(() => dir.delete(recursive: true));
-      var probes = 0;
-      final directory = RnsNodeDirectory(
-        cacheDirectory: dir,
-        fetch: (_) async =>
-            response(List.generate(40, (i) => node('node$i.example'))),
-        probe: (n) async {
-          probes++;
-          return RnsNodeProbe(n, InternetAddress('1.1.1.1'), Duration.zero);
-        },
-      );
-      final first = await directory.scan(onStatus: (_) {}).first;
-      expect(first.total, 40);
-      expect(first.checked, RnsNodeDirectory.batchSize);
-      expect(probes, RnsNodeDirectory.batchSize);
-    },
-  );
+  test('cancelling the scan after a batch stops further TCP work', () async {
+    final dir = await Directory.systemTemp.createTemp('rns-batch-stop-');
+    addTearDown(() => dir.delete(recursive: true));
+    var probes = 0;
+    final directory = RnsNodeDirectory(
+      cacheDirectory: dir,
+      fetch: (_) async =>
+          response(List.generate(40, (i) => node('node$i.example'))),
+      probe: (n) async {
+        probes++;
+        return RnsNodeProbe(n, InternetAddress('1.1.1.1'), Duration.zero);
+      },
+    );
+    final first = await directory.scan(onStatus: (_) {}).first;
+    expect(first.total, 40);
+    expect(first.checked, RnsNodeDirectory.batchSize);
+    expect(probes, RnsNodeDirectory.batchSize);
+  });
   test(
     'cancellation interrupts pending probes and starts no more work',
     () async {
@@ -247,6 +244,71 @@ void main() {
     expect(probes, 13);
   });
   test(
+    'global ranking puts a fast late-batch node first and excludes unreachable nodes',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('rns-global-rank-');
+      addTearDown(() => dir.delete(recursive: true));
+      final completed = <String>[];
+      final reachable = <String>[];
+      final directory = RnsNodeDirectory(
+        cacheDirectory: dir,
+        random: Random(1),
+        fetch: (_) async =>
+            response(List.generate(30, (i) => node('8.8.4.${i + 1}'))),
+        probe: (n) async {
+          completed.add(n.host);
+          if (completed.length % 7 == 0) return null;
+          reachable.add(n.host);
+          return RnsNodeProbe(
+            n,
+            InternetAddress(n.host),
+            Duration(milliseconds: 1000 - completed.length),
+          );
+        },
+      );
+      final result = await directory.rank(onStatus: (_) {});
+      expect(completed, hasLength(30));
+      expect(result.total, 30);
+      expect(
+        result.nodes.map((r) => r.node.host),
+        orderedEquals(reachable.reversed),
+      );
+      expect(result.nodes.first.node.host, completed.last);
+    },
+  );
+  test(
+    'DNS aliases are ranked once per endpoint using the fastest measurement',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('rns-alias-rank-');
+      addTearDown(() => dir.delete(recursive: true));
+      final directory = RnsNodeDirectory(
+        cacheDirectory: dir,
+        fetch: (_) async => response([
+          node('slow.example'),
+          node('fast.example'),
+          node('other.example'),
+        ]),
+        probe: (n) async => RnsNodeProbe(
+          n,
+          InternetAddress(n.host == 'other.example' ? '8.8.8.8' : '1.1.1.1'),
+          Duration(
+            milliseconds: n.host == 'slow.example'
+                ? 100
+                : n.host == 'fast.example'
+                ? 10
+                : 50,
+          ),
+        ),
+      );
+      final result = await directory.rank(onStatus: (_) {});
+      expect(result.total, 3);
+      expect(result.nodes.map((r) => r.node.host), [
+        'fast.example',
+        'other.example',
+      ]);
+    },
+  );
+  test(
     'short directory outage uses recent cache; expired cache fails explicitly',
     () async {
       final dir = await Directory.systemTemp.createTemp('rns-cache-test-');
@@ -276,6 +338,5 @@ void main() {
   );
 }
 
-Future<List<RnsNodeProbe>> collect(RnsNodeDirectory directory) async => [
-  await for (final batch in directory.scan(onStatus: (_) {})) ...batch.nodes,
-];
+Future<List<RnsNodeProbe>> collect(RnsNodeDirectory directory) async =>
+    (await directory.rank(onStatus: (_) {})).nodes;

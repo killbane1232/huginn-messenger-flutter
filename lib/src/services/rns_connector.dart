@@ -134,69 +134,55 @@ class RnsConnector {
         await store.saveConnection(settings);
         return settings;
       }
-      final tried = <String>{};
       final savedAddress = InternetAddress.tryParse(settings.host);
-      if (savedAddress != null && RnsPublicNode.isPublicAddress(savedAddress)) {
-        tried.add('${savedAddress.address}:${settings.port}');
-        onStatus('Checking the previously selected public node…');
+      final savedNode =
+          savedAddress != null && RnsPublicNode.isPublicAddress(savedAddress)
+          ? RnsPublicNode(
+              name: settings.nodeName.isEmpty
+                  ? settings.host
+                  : settings.nodeName,
+              host: savedAddress.address,
+              port: settings.port,
+            )
+          : null;
+      final ranked = await directory.rank(
+        onStatus: onStatus,
+        cancellation: cancellation,
+        additionalNodes: [?savedNode],
+      );
+      cancellation.check();
+      var attempt = 0;
+      for (final result in ranked.nodes) {
+        cancellation.check();
+        attempt++;
+        final candidate = settings.withNode(
+          host: result.address.address,
+          port: result.node.port,
+          name: result.node.name,
+          latencyMs: result.latency.inMilliseconds,
+        );
+        onStatus(
+          '2/2 · Verifying Muninn: $attempt/${ranked.nodes.length} · ${result.node.name} · TCP ${candidate.nodeLatencyMs} ms',
+        );
         changed = true;
         try {
-          if (await _try(settings, verify: true)) {
-            await store.saveConnection(settings);
-            return settings;
+          if (await _try(candidate, verify: true)) {
+            await store.saveConnection(candidate);
+            onStatus(
+              'Connected via ${candidate.nodeName} · TCP ${candidate.nodeLatencyMs} ms',
+            );
+            return candidate;
           }
         } on RnsSearchCancelled {
           rethrow;
         } catch (_) {}
         await stop();
       }
-      var attempt = 0;
-      var total = 0;
-      var reachable = 0;
-      await for (final batch in directory.scan(
-        onStatus: onStatus,
-        cancellation: cancellation,
-      )) {
-        cancellation.check();
-        total = batch.total;
-        reachable += batch.nodes.length;
-        for (final result in batch.nodes) {
-          cancellation.check();
-          // DNS aliases and the previously checked saved endpoint need only
-          // one RNS attempt per search.
-          if (!tried.add('${result.address.address}:${result.node.port}')) {
-            continue;
-          }
-          attempt++;
-          final candidate = settings.withNode(
-            host: result.address.address,
-            port: result.node.port,
-            name: result.node.name,
-            latencyMs: result.latency.inMilliseconds,
-          );
-          onStatus(
-            'Verifying RNS route via ${result.node.name} · candidate $attempt; TCP checked ${batch.checked}/$total…',
-          );
-          changed = true;
-          try {
-            if (await _try(candidate, verify: true)) {
-              await store.saveConnection(candidate);
-              onStatus(
-                'Connected via ${candidate.nodeName} · TCP ${candidate.nodeLatencyMs} ms',
-              );
-              return candidate;
-            }
-          } on RnsSearchCancelled {
-            rethrow;
-          } catch (_) {}
-          await stop();
-        }
-      }
       cancellation.check();
       throw StateError(
-        reachable == 0
-            ? 'Checked all $total suitable directory nodes: no reachable public TCP nodes. Check Internet access or use TCP manually.'
-            : 'Checked all $total suitable directory nodes. No tested RNS route reached this Muninn. Check that Muninn is connected to the same wider network.',
+        ranked.nodes.isEmpty
+            ? 'Checked all ${ranked.total} suitable nodes: no reachable public TCP nodes. Check Internet access or use TCP manually.'
+            : 'Checked all ${ranked.total} suitable nodes. No tested RNS route reached this Muninn. Check that Muninn is connected to the same wider network.',
       );
     } catch (error) {
       if (changed) {

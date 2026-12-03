@@ -99,20 +99,73 @@ class RnsNodeDirectory {
     return nodes;
   }
 
-  /// Small batches bound open sockets while allowing RNS verification to start
-  /// before the entire directory has been probed. No candidate-count limit.
+  /// Measure the entire candidate set before any RNS route is attempted.
+  /// Different names resolving to the same endpoint share one ranked entry.
+  Future<RnsNodeRanking> rank({
+    required void Function(String) onStatus,
+    RnsSearchCancellation? cancellation,
+    List<RnsPublicNode> additionalNodes = const [],
+  }) async {
+    final control = cancellation ?? RnsSearchCancellation();
+    final endpoints = <String, RnsNodeProbe>{};
+    var total = 0;
+    await for (final batch in scan(
+      onStatus: onStatus,
+      cancellation: control,
+      additionalNodes: additionalNodes,
+    )) {
+      total = batch.total;
+      for (final result in batch.nodes) {
+        final key = '${result.address.address}:${result.node.port}';
+        final previous = endpoints[key];
+        if (previous == null || compareProbes(result, previous) < 0) {
+          endpoints[key] = result;
+        }
+      }
+    }
+    control.check();
+    final ranked = endpoints.values.toList()..sort(compareProbes);
+    onStatus(
+      'TCP scan complete: ${ranked.length} reachable endpoints from $total nodes.',
+    );
+    return RnsNodeRanking(ranked, total);
+  }
+
+  static int compareProbes(RnsNodeProbe a, RnsNodeProbe b) {
+    final latency = a.latency.compareTo(b.latency);
+    return latency != 0 ? latency : a.node.key.compareTo(b.node.key);
+  }
+
+  /// Batches bound open sockets during measurement, not the ranking scope.
   Stream<RnsNodeBatch> scan({
     required void Function(String) onStatus,
     RnsSearchCancellation? cancellation,
+    List<RnsPublicNode> additionalNodes = const [],
   }) async* {
     final control = cancellation ?? RnsSearchCancellation();
-    final nodes = await _load(onStatus, control);
+    List<RnsPublicNode> listed;
+    try {
+      listed = await _load(onStatus, control);
+    } on RnsSearchCancelled {
+      rethrow;
+    } catch (_) {
+      if (additionalNodes.isEmpty) rethrow;
+      control.check();
+      onStatus('Directory unavailable; measuring the saved public node…');
+      listed = [];
+    }
     control.check();
+    final unique = {for (final node in listed) node.key: node};
+    for (final node in additionalNodes) {
+      unique.putIfAbsent(node.key, () => node);
+    }
+    final nodes = unique.values.toList();
     if (nodes.isEmpty) {
       throw StateError('The directory contains no suitable public TCP nodes.');
     }
     nodes.shuffle(_random);
     var finished = 0;
+    var reachable = 0;
     for (var offset = 0; offset < nodes.length; offset += batchSize) {
       control.check();
       final candidates = nodes.skip(offset).take(batchSize).toList();
@@ -128,27 +181,32 @@ class RnsNodeDirectory {
                   ? probeTcp(node, cancellation: control)
                   : control.wait(_probe(node)));
               control.check();
-              if (result != null) found.add(result);
+              if (result != null) {
+                found.add(result);
+                reachable++;
+              }
             } on RnsSearchCancelled {
               rethrow;
             } catch (_) {}
             finished++;
-            onStatus('Checking public TCP nodes: $finished/${nodes.length}');
+            onStatus(
+              '1/2 · Measuring TCP: $finished/${nodes.length} · $reachable reachable',
+            );
           }
         }),
       );
       control.check();
-      found.sort((a, b) => a.latency.compareTo(b.latency));
       yield RnsNodeBatch(found, finished, nodes.length);
-      // Do not accumulate sockets from successive batches if RNS attempts
-      // fail immediately. Successful connections are held briefly to avoid
-      // public nodes' fast-flapping protection.
-      await control.wait(
-        Future.wait([
-          for (final result in found)
-            if (result.released != null) result.released!,
-        ]),
-      );
+      // Release the previous batch before opening more sockets. The final
+      // batch can close on its timers while RNS verification starts.
+      if (finished < nodes.length) {
+        await control.wait(
+          Future.wait([
+            for (final result in found)
+              if (result.released != null) result.released!,
+          ]),
+        );
+      }
     }
   }
 
@@ -243,5 +301,12 @@ class RnsNodeBatch {
   const RnsNodeBatch(this.nodes, this.checked, this.total);
   final List<RnsNodeProbe> nodes;
   final int checked;
+  final int total;
+}
+
+class RnsNodeRanking {
+  RnsNodeRanking(List<RnsNodeProbe> nodes, this.total)
+    : nodes = List.unmodifiable(nodes);
+  final List<RnsNodeProbe> nodes;
   final int total;
 }

@@ -145,7 +145,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
               if (_mode.usesPublic) ...[
                 const SizedBox(height: 12),
                 const Text(
-                  'Finds public nodes from directory.rns.recipes, checks TCP latency and connects through a node that can reach your Muninn over RNS.',
+                  'Measures TCP connection time for all suitable nodes from directory.rns.recipes, then checks Muninn through reachable nodes from fastest to slowest.',
                 ),
                 const SizedBox(height: 8),
                 const Text(

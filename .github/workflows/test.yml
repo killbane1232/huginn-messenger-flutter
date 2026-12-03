@@ -16,6 +16,9 @@ jobs:
       - name: Test core submodule build workflow
         run: python3 scripts/test_build_core.py
 
+      - name: Test release compatibility checks
+        run: python3 scripts/test_release_compatibility.py
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable

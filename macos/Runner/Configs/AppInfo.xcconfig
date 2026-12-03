@@ -8,7 +8,7 @@
 PRODUCT_NAME = huginn_messenger
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.huginn.huginnMessenger
+PRODUCT_BUNDLE_IDENTIFIER = com.huginn.huginnMessenger.rns
 
 // The copyright displayed in application information
 PRODUCT_COPYRIGHT = Copyright © 2026 com.huginn. All rights reserved.

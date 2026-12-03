@@ -6,6 +6,9 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'huginn_messenger.dart';
 import 'src/services/platform_service.dart';
+import 'src/models/rns_settings.dart';
+import 'src/services/rns_settings_store.dart';
+import 'src/widgets/rns_setup_screen.dart';
 import 'src/services/notification_service.dart';
 import 'src/widgets/downloads_screen.dart';
 import 'src/widgets/app_updates_section.dart';
@@ -54,6 +57,8 @@ class _HuginnAppState extends State<HuginnApp> {
   final _scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
   bool _loading = true;
   bool _needsLogin = false;
+  bool _needsNetwork = false;
+  RnsSettings? _rnsSettings;
   String? _error;
   String? _pendingNotificationChatId;
   bool _notificationNavigationScheduled = false;
@@ -207,22 +212,52 @@ class _HuginnAppState extends State<HuginnApp> {
   }
 
   Future<void> _init() async {
-    final ok = await _service.init();
-    if (ok) {
-      _eventSub = _service.events.listen(_onAppEvent);
-      unawaited(_initPlatformServices());
+    try {
+      final store = await RnsSettingsStore.open();
+      _rnsSettings = await store.load();
+      if (_rnsSettings == null) {
+        if (mounted) {
+          setState(() {
+            _loading = false;
+            _needsNetwork = true;
+          });
+        }
+        return;
+      }
+      await _connectRns(_rnsSettings!);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _needsNetwork = true;
+          _error = 'Could not connect: $error';
+        });
+      }
     }
+  }
+
+  Future<void> _connectRns(RnsSettings settings) async {
+    await _service.stopCore();
+    final store = await RnsSettingsStore.open();
+    await store.save(settings);
+    final ok = await _service.init(
+      muninnAddr: settings.address,
+      muninnServers: const [],
+      rnsConfig: store.configPath,
+    );
+    if (!ok) throw StateError('Muninn is unavailable');
+    _eventSub ??= _service.events.listen(_onAppEvent);
+    unawaited(_initPlatformServices());
     if (mounted) {
       setState(() {
+        _rnsSettings = settings;
         _loading = false;
-        if (!ok) {
-          _error = 'Failed to init messenger';
-        } else {
-          _needsLogin = _needsLoginSetup(_service.currentUsername);
-        }
+        _needsNetwork = false;
+        _error = null;
+        _needsLogin = _needsLoginSetup(_service.currentUsername);
       });
-      _scheduleNotificationNavigation();
     }
+    _scheduleNotificationNavigation();
   }
 
   Future<void> _initPlatformServices() async {
@@ -284,7 +319,7 @@ class _HuginnAppState extends State<HuginnApp> {
     return MaterialApp(
       navigatorKey: _navigatorKey,
       scaffoldMessengerKey: _scaffoldMessengerKey,
-      title: 'Huginn Messenger',
+      title: 'Huginn RNS',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorSchemeSeed: Colors.indigo,
@@ -311,6 +346,12 @@ class _HuginnAppState extends State<HuginnApp> {
                   ),
                 ),
               ),
+            )
+          : _needsNetwork
+          ? RnsSetupScreen(
+              initial: _rnsSettings,
+              initialError: _error,
+              onConnect: _connectRns,
             )
           : _error != null
           ? Scaffold(
@@ -2500,6 +2541,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _activeServer = '';
   String? _serverError;
   String _ttl = '1w';
+  bool _saving = false;
 
   @override
   void initState() {
@@ -2680,7 +2722,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  void _save() {
+  Future<void> _editRnsNetwork() async {
+    final store = await RnsSettingsStore.open();
+    final initial = await store.load();
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (routeContext) => RnsSetupScreen(
+          initial: initial,
+          onConnect: (settings) async {
+            await widget.service.stopCore();
+            await store.save(settings);
+            final ok = await widget.service.init(
+              muninnAddr: settings.address,
+              muninnServers: const [],
+              rnsConfig: store.configPath,
+            );
+            if (!ok) throw StateError('Muninn is unavailable');
+            if (routeContext.mounted) Navigator.of(routeContext).pop();
+          },
+        ),
+      ),
+    );
+    if (mounted) {
+      setState(() {
+        final current = widget.service.config;
+        _servers = current.allMuninnServers;
+        _activeServer = current.muninnAddr;
+      });
+    }
+  }
+
+  Future<void> _save() async {
     if (_serverCtrl.text.trim().isNotEmpty && !_addServer()) return;
     if (_servers.isEmpty) {
       setState(() => _serverError = 'Add at least one Muninn server');
@@ -2692,9 +2765,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       muninnAddr: current.muninnAddr,
       chunkTtl: _ttl,
       dbPath: current.dbPath,
+      rnsConfig: current.rnsConfig,
       muninnIce: _iceProfiles,
     )..setMuninnServers(_servers);
-    final ok = widget.service.saveConfig(updated);
+    setState(() => _saving = true);
+    final ok = updated.isRns
+        ? await widget.service.saveRnsConfig(updated)
+        : widget.service.saveConfig(updated);
     if (mounted) {
       if (ok) {
         final saved = widget.service.config;
@@ -2704,6 +2781,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _activeServer = saved.muninnAddr;
         });
       }
+      setState(() => _saving = false);
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(ok ? 'Saved' : 'Failed')));
@@ -2749,73 +2827,85 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onChanged: (v) => setState(() => _ttl = v!),
             ),
             const SizedBox(height: 24),
-            _sectionHeader('Muninn servers', Icons.dns_outlined, colorScheme),
-            const SizedBox(height: 8),
-            const Text(
-              'Huginn selects the fastest available server at startup and when '
-              'reconnecting. Save to apply changes.',
-            ),
-            const SizedBox(height: 8),
-            for (final server in _servers)
+            if (widget.service.config.isRns) ...[
+              _sectionHeader('Reticulum', Icons.hub_outlined, colorScheme),
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  server == _activeServer
-                      ? Icons.check_circle_outline
-                      : Icons.dns_outlined,
-                ),
-                title: Text(server),
-                onTap: () => _editServer(server),
-                subtitle: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (server == _activeServer) const Text('Active server'),
-                    Text(
-                      'STUN: ${_iceProfiles[server]?.stunUrls.length ?? 0} · '
-                      'TURN: ${_iceProfiles[server]?.turnUrls.length ?? 0}',
-                    ),
-                  ],
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: 'Edit server',
-                      icon: const Icon(Icons.tune),
-                      onPressed: () => _editServer(server),
-                    ),
-                    IconButton(
-                      tooltip: 'Remove server',
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: () => setState(() {
-                        _servers.remove(server);
-                        _iceProfiles.remove(server);
-                        _serverError = null;
-                      }),
-                    ),
-                  ],
-                ),
+                title: const Text('RNS network'),
+                subtitle: Text(_activeServer),
+                trailing: const Icon(Icons.settings_ethernet),
+                onTap: _saving ? null : _editRnsNetwork,
               ),
-            TextField(
-              controller: _serverCtrl,
-              keyboardType: TextInputType.url,
-              autocorrect: false,
-              decoration: InputDecoration(
-                labelText: 'New Muninn server',
-                hintText: 'https://muninn.example.org',
-                errorText: _serverError,
-                errorMaxLines: 3,
-                border: const OutlineInputBorder(),
+              const SizedBox(height: 24),
+            ] else ...[
+              _sectionHeader('Muninn servers', Icons.dns_outlined, colorScheme),
+              const SizedBox(height: 8),
+              const Text(
+                'Huginn selects the fastest available server at startup and when '
+                'reconnecting. Save to apply changes.',
               ),
-              onSubmitted: (_) => _addServer(),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: _addServer,
-              icon: const Icon(Icons.add),
-              label: const Text('Add server'),
-            ),
-            const SizedBox(height: 24),
+              const SizedBox(height: 8),
+              for (final server in _servers)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    server == _activeServer
+                        ? Icons.check_circle_outline
+                        : Icons.dns_outlined,
+                  ),
+                  title: Text(server),
+                  onTap: () => _editServer(server),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (server == _activeServer) const Text('Active server'),
+                      Text(
+                        'STUN: ${_iceProfiles[server]?.stunUrls.length ?? 0} · '
+                        'TURN: ${_iceProfiles[server]?.turnUrls.length ?? 0}',
+                      ),
+                    ],
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'Edit server',
+                        icon: const Icon(Icons.tune),
+                        onPressed: () => _editServer(server),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove server',
+                        icon: const Icon(Icons.delete_outline),
+                        onPressed: () => setState(() {
+                          _servers.remove(server);
+                          _iceProfiles.remove(server);
+                          _serverError = null;
+                        }),
+                      ),
+                    ],
+                  ),
+                ),
+              TextField(
+                controller: _serverCtrl,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  labelText: 'New Muninn server',
+                  hintText: 'https://muninn.example.org',
+                  errorText: _serverError,
+                  errorMaxLines: 3,
+                  border: const OutlineInputBorder(),
+                ),
+                onSubmitted: (_) => _addServer(),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _addServer,
+                icon: const Icon(Icons.add),
+                label: const Text('Add server'),
+              ),
+              const SizedBox(height: 24),
+            ],
             if (Platform.isMacOS) ...[
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -2860,12 +2950,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             const SizedBox(height: 32),
-            const AppUpdatesSection(),
+            if (widget.service.config.isRns)
+              const Text(
+                'Huginn RNS · experimental channel. Install updates from RNS releases.',
+              )
+            else
+              const AppUpdatesSection(),
             const SizedBox(height: 32),
             FilledButton.icon(
-              onPressed: _save,
+              onPressed: _saving ? null : _save,
               icon: const Icon(Icons.save),
-              label: const Text('Save'),
+              label: Text(_saving ? 'Connecting…' : 'Save'),
             ),
           ],
         ),

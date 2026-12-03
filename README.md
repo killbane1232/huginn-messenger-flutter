@@ -1,3 +1,5 @@
+> Ветка `reticulum`: **Huginn RNS для macOS и Android**. Отдельные ID приложений, Go RNS-core и независимые prerelease `rns-v*`. [Ручной тест и сборка](docs/RNS_MANUAL_TEST.md).
+
 # Huginn Messenger — Flutter client
 
 Кроссплатформенный Flutter-клиент P2P-мессенджера Huginn. UI написан на Dart,

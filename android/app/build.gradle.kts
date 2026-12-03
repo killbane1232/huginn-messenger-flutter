@@ -15,7 +15,8 @@ val hasReleaseSigning =
         releaseKeyPassword,
     ).all { !it.isNullOrBlank() }
 
-if (System.getenv("CI").equals("true", ignoreCase = true) && !hasReleaseSigning) {
+if (System.getenv("CI").equals("true", ignoreCase = true) &&
+    System.getenv("HUGINN_RNS_TEST_BUILD") != "1" && !hasReleaseSigning) {
     throw GradleException(
         "Android release signing is not configured. Set ANDROID_KEYSTORE_PATH, " +
             "ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD.",
@@ -34,7 +35,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.huginn_messenger"
+        applicationId = "com.example.huginn_messenger.rns"
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

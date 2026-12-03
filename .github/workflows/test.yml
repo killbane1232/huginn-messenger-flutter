@@ -19,7 +19,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: '3.x'
+          flutter-version: '3.47.6'
           cache: true
 
       - name: Install Flutter dependencies
@@ -44,13 +44,11 @@ jobs:
       - name: Check Apple toolchain
         run: |
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
-          xcrun --sdk iphonesimulator --show-sdk-path
           if ! command -v pod >/dev/null; then
             brew install cocoapods
           fi
-      - name: Analyze, test and build macOS and iOS
-        run: scripts/build-apple.sh
+      - name: Analyze, test and build macOS
+        run: scripts/build-apple.sh macos
       - name: Test macOS Go FFI and SQLite
         run: |
           HUGINN_NATIVE_TESTS=1 \
@@ -66,10 +64,6 @@ jobs:
         run: |
           ditto -c -k --sequesterRsrc --keepParent \
             build/macos/Build/Products/Release/huginn_messenger.app huginn-macos.zip
-          ditto -c -k --sequesterRsrc --keepParent \
-            build/ios/iphoneos/Runner.app huginn-ios-unsigned.zip
-          ditto -c -k --sequesterRsrc --keepParent \
-            build/ios/iphonesimulator/Runner.app huginn-ios-simulator.zip
       - uses: actions/upload-artifact@v4
         with:
           name: huginn-apple-apps

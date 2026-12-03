@@ -179,6 +179,7 @@ class MessengerService {
     String chunkTtl = '1w',
     List<String>? muninnServers,
     Map<String, MuninnIceConfig>? muninnIce,
+    String? rnsConfig,
   }) async {
     if (isReady) return true;
     muninnAddr = AppConfig.normalizeMuninnAddr(muninnAddr);
@@ -210,11 +211,12 @@ class MessengerService {
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       return false;
     }
-    _handle = bridge.messengerCreate(
+    _handle = await bridge.messengerCreateAsync(
       username,
       muninnAddr,
       dbPath,
       chunkTtl,
+      rnsConfig: rnsConfig,
       muninnServers: muninnServers,
       muninnIce: muninnIce?.map(
         (server, ice) => MapEntry(server, ice.toJson()),
@@ -249,7 +251,7 @@ class MessengerService {
         _setMuninnConnectionState(MuninnConnectionState.disconnected);
         return false;
       }
-      _handle = bridge.messengerCreate(
+      _handle = await bridge.messengerCreateAsync(
         username,
         muninnAddr,
         dbPath,
@@ -281,12 +283,47 @@ class MessengerService {
     return true;
   }
 
+  /// Reticulum owns process-wide state: await shutdown before creating a core.
+  Future<void> stopCore() async {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    final handle = _handle;
+    _handle = 0;
+    if (handle > 0) await bridge.messengerDestroyAsync(handle);
+    _setMuninnConnectionState(MuninnConnectionState.disconnected);
+  }
+
+  Future<bool> saveRnsConfig(AppConfig updated) async {
+    if (!isReady ||
+        !updated.isRns ||
+        updated.rnsConfig.isEmpty ||
+        updated.username.trim().isEmpty ||
+        !updated.allMuninnServers.every(AppConfig.isValidMuninnAddr)) {
+      return false;
+    }
+    final result = bridge.messengerSaveConfig(
+      _handle,
+      jsonEncode(updated.toJson()),
+    );
+    if (!result.contains('"ok"')) return false;
+    _config = updated;
+    await stopCore();
+    return init(
+      username: updated.username,
+      muninnAddr: updated.muninnAddr,
+      dbPath: _dbPath,
+      chunkTtl: updated.chunkTtl,
+      muninnServers: updated.muninnServers,
+      rnsConfig: updated.rnsConfig,
+    );
+  }
+
   Future<String> _defaultDbPath() async {
     if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
       final dir = await getApplicationDocumentsDirectory();
-      return '${dir.path}/huginn.db';
+      return '${dir.path}/huginn-rns.db';
     }
-    return 'huginn.db';
+    return 'huginn-rns.db';
   }
 
   void dispose() {
@@ -570,6 +607,7 @@ class MessengerService {
     final previousConfig = config;
     final previous = previousConfig.allMuninnServers.toSet();
     final needsReconnect =
+        newConfig.rnsConfig != previousConfig.rnsConfig ||
         newConfig.username != _currentUsername ||
         previous.length != candidates.length ||
         !previous.containsAll(candidates) ||
@@ -599,10 +637,11 @@ class MessengerService {
       muninnAddr: _config.muninnAddr,
       chunkTtl: _config.chunkTtl,
       dbPath: _config.dbPath,
+      rnsConfig: _config.rnsConfig,
       muninnServers: _config.muninnServers,
       muninnIce: _config.muninnIce,
     );
-    return saveConfig(newConfig);
+    return newConfig.isRns ? saveRnsConfig(newConfig) : saveConfig(newConfig);
   }
 
   bool _recreate(String username, {bool resetCache = false}) {
@@ -615,6 +654,7 @@ class MessengerService {
       _config.muninnAddr,
       _dbPath!,
       _config.chunkTtl,
+      rnsConfig: _config.rnsConfig,
       muninnServers: _config.muninnServers,
       muninnIce: _config.muninnIce.map(
         (server, ice) => MapEntry(server, ice.toJson()),

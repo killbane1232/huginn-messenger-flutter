@@ -8,6 +8,7 @@ import 'huginn_messenger.dart';
 import 'src/services/platform_service.dart';
 import 'src/models/rns_settings.dart';
 import 'src/services/rns_settings_store.dart';
+import 'src/services/rns_connector.dart';
 import 'src/widgets/rns_setup_screen.dart';
 import 'src/services/notification_service.dart';
 import 'src/widgets/downloads_screen.dart';
@@ -59,6 +60,7 @@ class _HuginnAppState extends State<HuginnApp> {
   bool _needsLogin = false;
   bool _needsNetwork = false;
   RnsSettings? _rnsSettings;
+  final _rnsProgress = ValueNotifier<String>('Connecting to Reticulum…');
   String? _error;
   String? _pendingNotificationChatId;
   bool _notificationNavigationScheduled = false;
@@ -72,6 +74,7 @@ class _HuginnAppState extends State<HuginnApp> {
 
   @override
   void dispose() {
+    _rnsProgress.dispose();
     _eventSub?.cancel();
     _service.dispose();
     PlatformService.dispose();
@@ -237,21 +240,18 @@ class _HuginnAppState extends State<HuginnApp> {
   }
 
   Future<void> _connectRns(RnsSettings settings) async {
-    await _service.stopCore();
     final store = await RnsSettingsStore.open();
-    await store.save(settings);
-    final ok = await _service.init(
-      muninnAddr: settings.address,
-      muninnServers: const [],
-      rnsConfig: store.configPath,
-      useAutoInterface: settings.usesAuto,
+    final selected = await RnsConnector.forService(_service, store).connect(
+      settings,
+      onStatus: (value) {
+        if (mounted) _rnsProgress.value = value;
+      },
     );
-    if (!ok) throw StateError('Muninn is unavailable');
     _eventSub ??= _service.events.listen(_onAppEvent);
     unawaited(_initPlatformServices());
     if (mounted) {
       setState(() {
-        _rnsSettings = settings;
+        _rnsSettings = selected;
         _loading = false;
         _needsNetwork = false;
         _error = null;
@@ -343,6 +343,15 @@ class _HuginnAppState extends State<HuginnApp> {
                       const CircularProgressIndicator(),
                       const SizedBox(height: 16),
                       MuninnConnectionIndicator(service: _service),
+                      const SizedBox(height: 12),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
+                        child: ValueListenableBuilder<String>(
+                          valueListenable: _rnsProgress,
+                          builder: (_, value, _) =>
+                              Text(value, textAlign: TextAlign.center),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -353,6 +362,7 @@ class _HuginnAppState extends State<HuginnApp> {
               initial: _rnsSettings,
               initialError: _error,
               onConnect: _connectRns,
+              progress: _rnsProgress,
             )
           : _error != null
           ? Scaffold(
@@ -2727,25 +2737,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final store = await RnsSettingsStore.open();
     final initial = await store.load();
     if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (routeContext) => RnsSetupScreen(
-          initial: initial,
-          onConnect: (settings) async {
-            await widget.service.stopCore();
-            await store.save(settings);
-            final ok = await widget.service.init(
-              muninnAddr: settings.address,
-              muninnServers: const [],
-              rnsConfig: store.configPath,
-              useAutoInterface: settings.usesAuto,
-            );
-            if (!ok) throw StateError('Muninn is unavailable');
-            if (routeContext.mounted) Navigator.of(routeContext).pop();
-          },
+    final progress = ValueNotifier<String>('Connecting to Reticulum…');
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (routeContext) => RnsSetupScreen(
+            initial: initial,
+            progress: progress,
+            onConnect: (settings) async {
+              await RnsConnector.forService(widget.service, store).connect(
+                settings,
+                onStatus: (value) {
+                  if (routeContext.mounted) progress.value = value;
+                },
+              );
+              if (routeContext.mounted) Navigator.of(routeContext).pop();
+            },
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      progress.dispose();
+    }
     if (mounted) {
       setState(() {
         final current = widget.service.config;

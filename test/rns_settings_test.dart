@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,45 @@ import 'package:huginn_messenger/src/widgets/rns_setup_screen.dart';
 
 const destination = 'rns://0123456789abcdef0123456789abcdef';
 void main() {
+  testWidgets(
+    'automatic Internet setup hides IP and shows selection progress',
+    (tester) async {
+      final progress = ValueNotifier('Loading public nodes');
+      final complete = Completer<void>();
+      RnsSettings? connected;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RnsSetupScreen(
+            initial: const RnsSettings(destination: destination),
+            progress: progress,
+            onConnect: (settings) {
+              connected = settings;
+              return complete.future;
+            },
+          ),
+        ),
+      );
+      await tester.tap(find.text('AutoInterface (local network)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Internet (automatic node)').last);
+      await tester.pumpAndSettle();
+      expect(find.text('TCP node host'), findsNothing);
+      await tapConnect(tester);
+      await tester.pump();
+      expect(connected!.mode, RnsInterfaceMode.publicNode);
+      expect(connected!.host, isEmpty);
+      await tester.drag(find.byType(ListView), const Offset(0, -300));
+      await tester.pump();
+      expect(find.text('Loading public nodes'), findsOneWidget);
+      progress.value = 'Verifying RNS route';
+      await tester.pump();
+      expect(find.text('Verifying RNS route'), findsOneWidget);
+      complete.complete();
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+      progress.dispose();
+    },
+  );
   test('RNS destination and config survive serialization', () {
     final config = AppConfig.fromJson({
       'muninn': destination,

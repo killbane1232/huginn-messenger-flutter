@@ -29,9 +29,19 @@ class RnsSettingsStore {
 
   /// Call only after shutting down the old native core.
   Future<void> save(RnsSettings settings) async {
+    await writeConfig(settings);
+    await saveConnection(settings);
+  }
+
+  /// A candidate can be tried without replacing the last working connection.
+  Future<void> writeConfig(RnsSettings settings) async {
     final config = settings.toReticulumConfig();
     await directory.create(recursive: true);
     await _replace(File(configPath), config);
+  }
+
+  Future<void> saveConnection(RnsSettings settings) async {
+    await directory.create(recursive: true);
     await _replace(_settings, jsonEncode(settings.toJson()));
   }
 

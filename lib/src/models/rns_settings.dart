@@ -5,14 +5,20 @@ import 'config.dart';
 enum RnsInterfaceMode {
   auto,
   tcp,
-  autoAndTcp;
+  autoAndTcp,
+  publicNode,
+  autoAndPublic;
 
-  bool get usesAuto => this != tcp;
+  bool get usesAuto =>
+      this == auto || this == autoAndTcp || this == autoAndPublic;
+  bool get usesPublic => this == publicNode || this == autoAndPublic;
   bool get usesTcp => this != auto;
   String get label => switch (this) {
     auto => 'AutoInterface (local network)',
     tcp => 'TCP node',
     autoAndTcp => 'AutoInterface + TCP',
+    publicNode => 'Internet (automatic node)',
+    autoAndPublic => 'AutoInterface + Internet (automatic)',
   };
 }
 
@@ -23,9 +29,14 @@ class RnsSettings {
     this.host = '',
     this.mode = RnsInterfaceMode.auto,
     this.port = 4242,
+    this.nodeName = '',
+    this.nodeLatencyMs,
   });
 
+  final String nodeName;
+  final int? nodeLatencyMs;
   final RnsInterfaceMode mode;
+  bool get usesPublic => mode.usesPublic;
   final String destination;
   bool get usesAuto => mode.usesAuto;
   bool get usesTcp => mode.usesTcp;
@@ -39,7 +50,7 @@ class RnsSettings {
         !AppConfig.isValidMuninnAddr(address)) {
       return 'Enter rns:// followed by the 32 hexadecimal characters from Muninn.';
     }
-    if (!usesTcp) return null;
+    if (!usesTcp || usesPublic && host.isEmpty) return null;
     final value = host.trim();
     final ip = InternetAddress.tryParse(value);
     final hostname = RegExp(
@@ -58,6 +69,8 @@ class RnsSettings {
     destination: json['destination'] as String,
     host: json['host'] as String? ?? '',
     port: json['port'] as int? ?? 4242,
+    nodeName: json['node_name'] as String? ?? '',
+    nodeLatencyMs: json['node_latency_ms'] as int?,
     // Existing installs used TCP only. Preserve that working connection.
     mode: json['mode'] == null
         ? RnsInterfaceMode.tcp
@@ -65,13 +78,32 @@ class RnsSettings {
   );
 
   Map<String, dynamic> toJson() => {
+    'node_name': nodeName,
+    'node_latency_ms': nodeLatencyMs,
     'mode': mode.name,
     'destination': address,
     'host': host.trim(),
     'port': port,
   };
 
+  RnsSettings withNode({
+    required String host,
+    required int port,
+    required String name,
+    required int latencyMs,
+  }) => RnsSettings(
+    destination: address,
+    mode: mode,
+    host: host,
+    port: port,
+    nodeName: name,
+    nodeLatencyMs: latencyMs,
+  );
+
   String toReticulumConfig() {
+    if (usesTcp && host.isEmpty) {
+      throw const FormatException('Select a public node before starting RNS');
+    }
     final error = validationError;
     if (error != null) throw FormatException(error);
     final interfaces = StringBuffer();

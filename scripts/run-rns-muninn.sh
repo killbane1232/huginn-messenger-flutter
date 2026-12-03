@@ -5,11 +5,17 @@ muninn_dir="${MUNINN_SOURCE:-$root_dir/../muninn}"
 state_dir="${RNS_TEST_STATE:-$root_dir/build/rns-muninn}"
 port="${RNS_TCP_PORT:-4242}"
 interfaces="${RNS_INTERFACES:-auto,tcp}"
+uplink_host="${RNS_UPLINK_HOST:-}"
+uplink_port="${RNS_UPLINK_PORT:-4242}"
 case "$interfaces" in
   auto|tcp|auto,tcp) ;;
   *) echo 'RNS_INTERFACES must be auto, tcp, or auto,tcp' >&2; exit 1 ;;
 esac
 [[ "$port" =~ ^[0-9]+$ ]] && ((port > 0 && port <= 65535)) || { echo 'Invalid RNS_TCP_PORT' >&2; exit 1; }
+if [[ -n "$uplink_host" ]]; then
+  [[ "$uplink_host" =~ ^[a-zA-Z0-9.:_-]+$ ]] || { echo 'Invalid RNS_UPLINK_HOST: use a host or IP, without a URL' >&2; exit 1; }
+  [[ "$uplink_port" =~ ^[0-9]+$ ]] && ((uplink_port > 0 && uplink_port <= 65535)) || { echo 'Invalid RNS_UPLINK_PORT' >&2; exit 1; }
+fi
 mkdir -p "$state_dir"
 state_dir="$(cd "$state_dir" && pwd)"
 if [[ ! -f "$muninn_dir/internal/api/rns.go" ]]; then
@@ -40,6 +46,16 @@ if [[ "$interfaces" == *tcp* ]]; then
     listen_ip = 0.0.0.0
     listen_port = $port
 CONFIG
+fi
+if [[ -n "$uplink_host" ]]; then
+  cat >> "$state_dir/config" <<CONFIG
+  [[Internet uplink]]
+    type = TCPClientInterface
+    enabled = Yes
+    target_host = $uplink_host
+    target_port = $uplink_port
+CONFIG
+  echo "Internet uplink: $uplink_host:$uplink_port. Remote clients can use automatic public-node selection."
 fi
 (cd "$muninn_dir" && go build -o "$state_dir/muninn" .)
 echo "Interfaces: $interfaces. On another device on the same LAN, select AutoInterface."

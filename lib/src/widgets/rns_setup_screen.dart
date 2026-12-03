@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import '../models/rns_settings.dart';
 
 class RnsSetupScreen extends StatefulWidget {
@@ -7,7 +8,9 @@ class RnsSetupScreen extends StatefulWidget {
     this.initial,
     this.initialError,
     required this.onConnect,
+    this.progress,
   });
+  final ValueListenable<String>? progress;
   final RnsSettings? initial;
   final String? initialError;
   final Future<void> Function(RnsSettings) onConnect;
@@ -40,7 +43,15 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
     final settings = RnsSettings(
       mode: _mode,
       destination: _destination.text.trim(),
-      host: _host.text.trim(),
+      host: _mode.usesPublic
+          ? (_mode == widget.initial?.mode ? widget.initial!.host : '')
+          : _host.text.trim(),
+      nodeName: _mode == widget.initial?.mode
+          ? widget.initial?.nodeName ?? ''
+          : '',
+      nodeLatencyMs: _mode == widget.initial?.mode
+          ? widget.initial?.nodeLatencyMs
+          : null,
       port: int.tryParse(_port.text.trim()) ?? 0,
     );
     setState(() => _error = settings.validationError);
@@ -120,7 +131,25 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                   'If Muninn also runs on this computer with AutoInterface, use TCP in this app and AutoInterface on the other device.',
                 ),
               ],
-              if (_mode.usesTcp) ...[
+              if (_mode.usesPublic) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'Finds public nodes from directory.rns.recipes, checks TCP latency and connects through a node that can reach your Muninn over RNS.',
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Muninn must also be reachable in the wider RNS network. A public node does not replace your Muninn server.',
+                ),
+                if (widget.initial?.usesPublic == true &&
+                    widget.initial!.host.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      'Last selected: ${widget.initial!.nodeName} · ${widget.initial!.host}:${widget.initial!.port}',
+                    ),
+                  ),
+              ],
+              if (_mode.usesTcp && !_mode.usesPublic) ...[
                 const SizedBox(height: 16),
                 TextField(
                   controller: _host,
@@ -162,7 +191,17 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                 const SizedBox(height: 16),
                 const LinearProgressIndicator(),
                 const SizedBox(height: 8),
-                const Text('Discovering the route can take up to a minute.'),
+                if (widget.progress != null)
+                  ValueListenableBuilder<String>(
+                    valueListenable: widget.progress!,
+                    builder: (_, value, _) => Text(value),
+                  )
+                else
+                  Text(
+                    _mode.usesPublic
+                        ? 'Finding and verifying public nodes may take a few minutes.'
+                        : 'Discovering the route can take up to a minute.',
+                  ),
               ],
             ],
           ),

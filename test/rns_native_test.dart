@@ -4,10 +4,13 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/src/models/rns_settings.dart';
+import 'package:huginn_messenger/src/models/rns_public_node.dart';
 import 'package:huginn_messenger/src/models/app_event.dart';
 import 'package:huginn_messenger/src/services/frontend_database.dart';
 import 'package:huginn_messenger/src/services/messenger_service.dart';
 import 'package:huginn_messenger/src/services/rns_settings_store.dart';
+import 'package:huginn_messenger/src/services/rns_connector.dart';
+import 'package:huginn_messenger/src/services/rns_node_directory.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -18,21 +21,25 @@ void main() {
         'huginn-flutter-rns-',
       );
       final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-      final port = listener.port;
+      final publicHost = Platform.environment['HUGINN_RNS_PUBLIC_HOST'];
+      final port = publicHost == null
+          ? listener.port
+          : int.parse(Platform.environment['HUGINN_RNS_PUBLIC_PORT'] ?? '4242');
       await listener.close();
       final serverDirectory = Directory('${directory.path}/server');
       await serverDirectory.create();
       final serverConfig = File('${serverDirectory.path}/config');
-      final autoServer = Platform.environment['HUGINN_RNS_SERVER_AUTO'] == '1';
+      final autoServer =
+          publicHost == null &&
+          Platform.environment['HUGINN_RNS_SERVER_AUTO'] == '1';
       await serverConfig.writeAsString('''[reticulum]
   share_instance = No
-  enable_transport = Yes
+  enable_transport = ${publicHost == null ? 'Yes' : 'No'}
 [interfaces]
 ${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n    group_id = reticulum\n    discovery_scope = link\n    watch_interfaces = Yes\n' : ''}  [[Test TCP]]
-    type = TCPServerInterface
+    type = ${publicHost == null ? 'TCPServerInterface' : 'TCPClientInterface'}
     enabled = Yes
-    listen_ip = 127.0.0.1
-    listen_port = $port
+    ${publicHost == null ? 'listen_ip = 127.0.0.1\n    listen_port = $port' : 'target_host = $publicHost\n    target_port = $port'}
 ''');
       final process = await Process.start(
         Platform.environment['HUGINN_RNS_MUNINN']!,
@@ -94,28 +101,55 @@ ${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n  
         expect(logs.toString(), contains('AutoInterface started'));
       }
       final store = RnsSettingsStore(Directory('${directory.path}/client-rns'));
-      await store.save(
-        RnsSettings(
-          mode: RnsInterfaceMode.tcp,
-          destination: destination,
-          host: '127.0.0.1',
-          port: port,
-        ),
-      );
       final dbPath = '${directory.path}/huginn.db';
-      expect(
-        await service.init(
-          username: 'flutter-rns-test',
-          muninnAddr: destination,
-          muninnServers: const [],
-          dbPath: dbPath,
-          rnsConfig: store.configPath,
-        ),
-        isTrue,
-      );
+      // Only the directory and preliminary TCP probe are fixtures. The route
+      // verification below uses the real Go core and authenticated Muninn RPC.
+      final selected =
+          await RnsConnector.forService(
+            service,
+            store,
+            dbPath: dbPath,
+            directory: RnsNodeDirectory(
+              cacheDirectory: store.directory,
+              fetch: (_) async => jsonEncode({
+                'data': [
+                  {
+                    'name': 'Local RNS fixture',
+                    'host': 'node.example',
+                    'port': port,
+                    'status': 'online',
+                    'network': 'clearnet',
+                    'type': 'tcp',
+                  },
+                ],
+              }),
+              probe: (node) async => RnsNodeProbe(
+                node,
+                publicHost == null
+                    ? InternetAddress.loopbackIPv4
+                    : InternetAddress(publicHost),
+                Duration.zero,
+              ),
+            ),
+          ).connect(
+            RnsSettings(
+              mode: RnsInterfaceMode.publicNode,
+              destination: destination,
+            ),
+            onStatus: (_) {},
+          );
+      expect(selected.host, publicHost ?? '127.0.0.1');
+      expect((await store.load())!.nodeName, 'Local RNS fixture');
+      expect(service.muninnConnectionState, MuninnConnectionState.connected);
       expect(service.config.isRns, isTrue);
       expect(service.config.rnsConfig, store.configPath);
       await waitConnected(service);
+      if (publicHost != null) {
+        // Opt-in Internet smoke test: both sides have only this public uplink.
+        expect(await service.createGroup('Public RNS route test'), isNotNull);
+        await Future<void>.delayed(const Duration(seconds: 21));
+        return;
+      }
       expect(await service.setUsername('flutter-rns-renamed'), isTrue);
       expect(service.currentUsername, 'flutter-rns-renamed');
       expect(service.config.rnsConfig, store.configPath);

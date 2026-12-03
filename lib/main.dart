@@ -244,6 +244,7 @@ class _HuginnAppState extends State<HuginnApp> {
       muninnAddr: settings.address,
       muninnServers: const [],
       rnsConfig: store.configPath,
+      useAutoInterface: settings.usesAuto,
     );
     if (!ok) throw StateError('Muninn is unavailable');
     _eventSub ??= _service.events.listen(_onAppEvent);
@@ -2737,6 +2738,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               muninnAddr: settings.address,
               muninnServers: const [],
               rnsConfig: store.configPath,
+              useAutoInterface: settings.usesAuto,
             );
             if (!ok) throw StateError('Muninn is unavailable');
             if (routeContext.mounted) Navigator.of(routeContext).pop();

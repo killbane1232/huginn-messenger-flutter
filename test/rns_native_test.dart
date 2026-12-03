@@ -23,11 +23,12 @@ void main() {
       final serverDirectory = Directory('${directory.path}/server');
       await serverDirectory.create();
       final serverConfig = File('${serverDirectory.path}/config');
+      final autoServer = Platform.environment['HUGINN_RNS_SERVER_AUTO'] == '1';
       await serverConfig.writeAsString('''[reticulum]
   share_instance = No
   enable_transport = Yes
 [interfaces]
-  [[Test TCP]]
+${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n    group_id = reticulum\n    discovery_scope = link\n    watch_interfaces = Yes\n' : ''}  [[Test TCP]]
     type = TCPServerInterface
     enabled = Yes
     listen_ip = 127.0.0.1
@@ -89,9 +90,17 @@ void main() {
         const Duration(seconds: 20),
         onTimeout: () => throw StateError('$logs'),
       );
+      if (autoServer) {
+        expect(logs.toString(), contains('AutoInterface started'));
+      }
       final store = RnsSettingsStore(Directory('${directory.path}/client-rns'));
       await store.save(
-        RnsSettings(destination: destination, host: '127.0.0.1', port: port),
+        RnsSettings(
+          mode: RnsInterfaceMode.tcp,
+          destination: destination,
+          host: '127.0.0.1',
+          port: port,
+        ),
       );
       final dbPath = '${directory.path}/huginn.db';
       expect(
@@ -128,6 +137,54 @@ void main() {
     },
     skip: Platform.environment['HUGINN_RNS_MUNINN'] == null,
     timeout: const Timeout(Duration(minutes: 4)),
+  );
+  test(
+    'Flutter core starts AutoInterface on a real host network interface',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'huginn-auto-native-',
+      );
+      final store = RnsSettingsStore(Directory('${directory.path}/rns'));
+      await store.save(
+        const RnsSettings(
+          destination: 'rns://0123456789abcdef0123456789abcdef',
+        ),
+      );
+      final file = File(store.configPath);
+      // Fail the test if Go cannot start Auto; a live core alone is not proof.
+      await file.writeAsString(
+        (await file.readAsString()).replaceFirst(
+          '[reticulum]',
+          '[reticulum]\n  panic_on_interface_error = Yes',
+        ),
+      );
+      final service = MessengerService(
+        frontendDatabase: FrontendDatabase(
+          path: '${directory.path}/frontend.sqlite',
+        ),
+      );
+      addTearDown(() async {
+        await service.stopCore();
+        service.dispose();
+        await service.flushFrontendCache();
+        await directory.delete(recursive: true);
+      });
+      expect(
+        await service.init(
+          username: 'auto-native',
+          muninnAddr: 'rns://0123456789abcdef0123456789abcdef',
+          muninnServers: const [],
+          dbPath: '${directory.path}/core.db',
+          rnsConfig: store.configPath,
+          useAutoInterface: true,
+        ),
+        isTrue,
+      );
+      expect(service.config.rnsConfig, store.configPath);
+      expect(await file.readAsString(), isNot(contains('TCPClientInterface')));
+    },
+    skip: Platform.environment['HUGINN_RNS_SERVER_AUTO'] != '1',
+    timeout: const Timeout(Duration(minutes: 2)),
   );
 }
 

@@ -26,6 +26,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
   );
   late String? _error = widget.initialError;
   bool _busy = false;
+  late RnsInterfaceMode _mode = widget.initial?.mode ?? RnsInterfaceMode.auto;
 
   @override
   void dispose() {
@@ -37,6 +38,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
 
   Future<void> _connect() async {
     final settings = RnsSettings(
+      mode: _mode,
       destination: _destination.text.trim(),
       host: _host.text.trim(),
       port: int.tryParse(_port.text.trim()) ?? 0,
@@ -50,7 +52,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
       if (mounted) {
         setState(
           () => _error =
-              'Connection failed. Check the destination and TCP node, then retry.\n$error',
+              'Connection failed. Check the RNS destination and selected network connection, then retry.\n$error',
         );
       }
     } finally {
@@ -76,7 +78,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
               ),
               const SizedBox(height: 12),
               const Text(
-                'Start an RNS Muninn server, then enter its destination and the TCP node reachable from this device.',
+                'Enter the RNS destination of Muninn and choose how to join Reticulum.',
               ),
               const SizedBox(height: 24),
               TextField(
@@ -90,29 +92,60 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-              TextField(
-                controller: _host,
-                enabled: !_busy,
-                autocorrect: false,
+              DropdownButtonFormField<RnsInterfaceMode>(
+                initialValue: _mode,
+                isExpanded: true,
                 decoration: const InputDecoration(
-                  labelText: 'TCP node host',
-                  hintText: '192.168.1.10',
-                  helperText:
-                      'On Android, use the Mac’s LAN IP. Emulator: 10.0.2.2.',
-                  helperMaxLines: 2,
+                  labelText: 'Connection',
                   border: OutlineInputBorder(),
                 ),
+                items: [
+                  for (final mode in RnsInterfaceMode.values)
+                    DropdownMenuItem(value: mode, child: Text(mode.label)),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (value) => setState(() {
+                        _mode = value!;
+                        _error = null;
+                      }),
               ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _port,
-                enabled: !_busy,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'TCP node port',
-                  border: OutlineInputBorder(),
+              if (_mode.usesAuto) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'Discovers Reticulum nodes on the same Wi-Fi or Ethernet network. No IP address is needed. Allow local network access when prompted.',
                 ),
-              ),
+                const SizedBox(height: 8),
+                const Text(
+                  'If Muninn also runs on this computer with AutoInterface, use TCP in this app and AutoInterface on the other device.',
+                ),
+              ],
+              if (_mode.usesTcp) ...[
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _host,
+                  enabled: !_busy,
+                  autocorrect: false,
+                  decoration: const InputDecoration(
+                    labelText: 'TCP node host',
+                    hintText: '192.168.1.10',
+                    helperText:
+                        'On Android, use the Mac’s LAN IP. Emulator: 10.0.2.2.',
+                    helperMaxLines: 2,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _port,
+                  enabled: !_busy,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'TCP node port',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
               if (_error != null) ...[
                 const SizedBox(height: 16),
                 Text(

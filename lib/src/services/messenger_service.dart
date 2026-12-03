@@ -16,6 +16,7 @@ import 'event_poller.dart';
 import 'frontend_cache.dart';
 import 'frontend_database.dart';
 import 'sticker_library.dart';
+import 'rns_multicast.dart';
 
 const _uuid = Uuid();
 
@@ -32,6 +33,7 @@ class MessengerService {
       _providedStickers ?? StickerLibrary(store: frontendDatabase);
   late final FrontendCache _cache = FrontendCache(frontendDatabase);
   int _handle = 0;
+  bool _useAutoInterface = false;
   String? _currentUserId;
   String? _currentUsername;
   String? _dbPath;
@@ -180,6 +182,7 @@ class MessengerService {
     List<String>? muninnServers,
     Map<String, MuninnIceConfig>? muninnIce,
     String? rnsConfig,
+    bool? useAutoInterface,
   }) async {
     if (isReady) return true;
     muninnAddr = AppConfig.normalizeMuninnAddr(muninnAddr);
@@ -211,17 +214,25 @@ class MessengerService {
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       return false;
     }
-    _handle = await bridge.messengerCreateAsync(
-      username,
-      muninnAddr,
-      dbPath,
-      chunkTtl,
-      rnsConfig: rnsConfig,
-      muninnServers: muninnServers,
-      muninnIce: muninnIce?.map(
-        (server, ice) => MapEntry(server, ice.toJson()),
-      ),
-    );
+    _useAutoInterface = useAutoInterface ?? _useAutoInterface;
+    await RnsMulticast.setEnabled(_useAutoInterface);
+    try {
+      _handle = await bridge.messengerCreateAsync(
+        username,
+        muninnAddr,
+        dbPath,
+        chunkTtl,
+        rnsConfig: rnsConfig,
+        muninnServers: muninnServers,
+        muninnIce: muninnIce?.map(
+          (server, ice) => MapEntry(server, ice.toJson()),
+        ),
+      );
+    } catch (_) {
+      await RnsMulticast.setEnabled(false);
+      _setMuninnConnectionState(MuninnConnectionState.disconnected);
+      rethrow;
+    }
     // Omitted servers ask the core to load SQLite settings. On first launch,
     // pass the complete bundled list before selection and registration.
     if (_handle == bridge.messengerMuninnAddressRequired &&
@@ -263,6 +274,7 @@ class MessengerService {
       );
     }
     if (_handle <= 0) {
+      await RnsMulticast.setEnabled(false);
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       return false;
     }
@@ -271,8 +283,7 @@ class MessengerService {
     try {
       await _cache.open(_cacheScope);
     } catch (_) {
-      bridge.messengerDestroy(_handle);
-      _handle = 0;
+      await stopCore();
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       return false;
     }
@@ -290,6 +301,7 @@ class MessengerService {
     final handle = _handle;
     _handle = 0;
     if (handle > 0) await bridge.messengerDestroyAsync(handle);
+    await RnsMulticast.setEnabled(false);
     _setMuninnConnectionState(MuninnConnectionState.disconnected);
   }
 
@@ -327,6 +339,7 @@ class MessengerService {
   }
 
   void dispose() {
+    unawaited(RnsMulticast.setEnabled(false));
     stickers.dispose();
     _cache.dispose();
     _pollTimer?.cancel();

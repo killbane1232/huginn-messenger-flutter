@@ -30,6 +30,104 @@ void main() {
       expect(AppConfig.isValidMuninnAddr(invalid), isFalse, reason: invalid);
     }
   });
+  test('Auto uses standard LAN discovery without a TCP host', () {
+    const settings = RnsSettings(destination: destination);
+    expect(settings.validationError, isNull);
+    final config = settings.toReticulumConfig();
+    expect(config, contains('type = AutoInterface'));
+    expect(config, contains('group_id = reticulum'));
+    expect(config, contains('watch_interfaces = Yes'));
+    expect(config, isNot(contains('TCPClientInterface')));
+    expect(config, isNot(contains('target_host')));
+    expect(RnsSettings.fromJson(settings.toJson()).mode, RnsInterfaceMode.auto);
+  });
+  test(
+    'legacy settings keep TCP and combined mode requires a valid TCP host',
+    () {
+      final legacy = RnsSettings.fromJson({
+        'destination': destination,
+        'host': '127.0.0.1',
+        'port': 4242,
+      });
+      expect(legacy.mode, RnsInterfaceMode.tcp);
+      expect(legacy.toReticulumConfig(), isNot(contains('AutoInterface')));
+      const both = RnsSettings(
+        mode: RnsInterfaceMode.autoAndTcp,
+        destination: destination,
+        host: 'node.example',
+      );
+      final config = both.toReticulumConfig();
+      expect(config, contains('type = AutoInterface'));
+      expect(config, contains('type = TCPClientInterface'));
+      expect(
+        RnsSettings.fromJson(both.toJson()).mode,
+        RnsInterfaceMode.autoAndTcp,
+      );
+      expect(
+        const RnsSettings(
+          mode: RnsInterfaceMode.autoAndTcp,
+          destination: destination,
+        ).validationError,
+        isNotNull,
+      );
+    },
+  );
+  testWidgets('fresh setup connects with Auto without asking for an IP', (
+    tester,
+  ) async {
+    RnsSettings? connected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RnsSetupScreen(
+          onConnect: (settings) async {
+            connected = settings;
+          },
+        ),
+      ),
+    );
+    expect(find.text('TCP node host'), findsNothing);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Muninn destination'),
+      destination,
+    );
+    await tapConnect(tester);
+    await tester.pumpAndSettle();
+    expect(connected!.mode, RnsInterfaceMode.auto);
+    expect(connected!.host, isEmpty);
+  });
+  testWidgets('switching interfaces keeps the TCP fields and destination', (
+    tester,
+  ) async {
+    RnsSettings? connected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RnsSetupScreen(
+          initial: const RnsSettings(
+            mode: RnsInterfaceMode.tcp,
+            destination: destination,
+            host: '10.0.2.2',
+          ),
+          onConnect: (settings) async {
+            connected = settings;
+          },
+        ),
+      ),
+    );
+    await tester.tap(find.text('TCP node'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('AutoInterface (local network)').last);
+    await tester.pumpAndSettle();
+    expect(find.text('TCP node host'), findsNothing);
+    await tester.tap(find.text('AutoInterface (local network)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('AutoInterface + TCP').last);
+    await tester.pumpAndSettle();
+    expect(find.text('10.0.2.2'), findsOneWidget);
+    await tapConnect(tester);
+    await tester.pumpAndSettle();
+    expect(connected!.mode, RnsInterfaceMode.autoAndTcp);
+    expect(connected!.host, '10.0.2.2');
+  });
   test('connection cannot inject Reticulum config or use an HTTP URL', () {
     for (final host in [
       'localhost\n[interfaces]',
@@ -38,16 +136,25 @@ void main() {
       'node.example:4242',
       '',
     ]) {
-      final settings = RnsSettings(destination: destination, host: host);
+      final settings = RnsSettings(
+        mode: RnsInterfaceMode.tcp,
+        destination: destination,
+        host: host,
+      );
       expect(settings.validationError, isNotNull, reason: host);
       expect(settings.toReticulumConfig, throwsFormatException);
     }
     expect(
-      const RnsSettings(destination: destination, host: '::1').validationError,
+      const RnsSettings(
+        mode: RnsInterfaceMode.tcp,
+        destination: destination,
+        host: '::1',
+      ).validationError,
       isNull,
     );
     expect(
       const RnsSettings(
+        mode: RnsInterfaceMode.tcp,
         destination: destination,
         host: 'localhost',
         port: 65536,
@@ -65,7 +172,11 @@ void main() {
       final identity = File('${dir.path}/identity');
       await identity.writeAsString('persistent identity');
       await store.save(
-        const RnsSettings(destination: destination, host: '192.168.1.10'),
+        const RnsSettings(
+          mode: RnsInterfaceMode.tcp,
+          destination: destination,
+          host: '192.168.1.10',
+        ),
       );
       final restored = await RnsSettingsStore(dir).load();
       expect(restored!.address, destination);
@@ -76,6 +187,7 @@ void main() {
       );
       await store.save(
         const RnsSettings(
+          mode: RnsInterfaceMode.tcp,
           destination: destination,
           host: '10.0.2.2',
           port: 4243,
@@ -91,6 +203,11 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: RnsSetupScreen(
+            initial: const RnsSettings(
+              mode: RnsInterfaceMode.tcp,
+              destination: 'rns://',
+              host: '',
+            ),
             onConnect: (_) async {
               calls++;
               throw StateError('offline');
@@ -98,7 +215,7 @@ void main() {
           ),
         ),
       );
-      await tester.tap(find.text('Connect'));
+      await tapConnect(tester);
       await tester.pump();
       expect(calls, 0);
       await tester.enterText(
@@ -109,13 +226,25 @@ void main() {
         find.widgetWithText(TextField, 'TCP node host'),
         '127.0.0.1',
       );
-      await tester.tap(find.text('Connect'));
+      await tapConnect(tester);
       await tester.pumpAndSettle();
       expect(calls, 1);
       expect(find.textContaining('Connection failed.'), findsOneWidget);
-      await tester.tap(find.text('Connect'));
+      await tapConnect(tester);
       await tester.pumpAndSettle();
       expect(calls, 2);
     },
   );
+}
+
+Future<void> tapConnect(WidgetTester tester) async {
+  await tester.pumpAndSettle();
+  final button = find.widgetWithText(FilledButton, 'Connect');
+  await tester.scrollUntilVisible(
+    button,
+    200,
+    scrollable: find.byType(Scrollable).first,
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(button);
 }

@@ -34,6 +34,13 @@ class PlatformService {
     _initialized = false;
   }
 
+  static Future<void> resume() async {
+    if (_initialized && Platform.isAndroid) {
+      // Android may have stopped the service while the Flutter engine survived.
+      await _startAndroidService();
+    }
+  }
+
   static Future<void> _startAndroidService() async {
     try {
       await _androidChannel.invokeMethod('startService');

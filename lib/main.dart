@@ -6,6 +6,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'huginn_messenger.dart';
 import 'src/services/platform_service.dart';
+import 'src/services/connection_lifecycle.dart';
 import 'src/models/rns_settings.dart';
 import 'src/services/rns_settings_store.dart';
 import 'src/services/rns_connector.dart';
@@ -54,6 +55,9 @@ class HuginnApp extends StatefulWidget {
 
 class _HuginnAppState extends State<HuginnApp> {
   final _service = MessengerService();
+  late final _connectionLifecycle = ConnectionLifecycle(
+    onResume: _resumeConnection,
+  );
   final _navigatorKey = GlobalKey<NavigatorState>();
   final _scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
   bool _loading = true;
@@ -70,11 +74,29 @@ class _HuginnAppState extends State<HuginnApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(_connectionLifecycle);
     _init();
+  }
+
+  Future<void> _resumeConnection(Duration away) async {
+    if (_loading || _needsNetwork) return;
+    await PlatformService.resume();
+    if (!mounted) return;
+    if (away < const Duration(seconds: 30) &&
+        _service.muninnConnectionState == MuninnConnectionState.connected) {
+      return;
+    }
+    try {
+      await _service.recoverRnsConnection();
+    } catch (error, stackTrace) {
+      debugPrint('Failed to restore Reticulum after resume: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(_connectionLifecycle);
     _rnsProgress.dispose();
     _eventSub?.cancel();
     _service.dispose();

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:huginn_messenger/src/ffi/messenger_bridge.dart' as bridge;
 import 'package:huginn_messenger/src/models/rns_settings.dart';
 import 'package:huginn_messenger/src/models/rns_public_node.dart';
 import 'package:huginn_messenger/src/models/app_event.dart';
@@ -156,7 +157,22 @@ ${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n  
       await waitConnected(service);
       expect(await service.createGroup('RNS Flutter test'), isNotNull);
       final id = service.currentUserId;
+      expect(await service.recoverRnsConnection(), isTrue);
+      await waitConnected(service);
+      expect(service.currentUserId, id);
+      expect(await service.createGroup('After background resume'), isNotNull);
       await service.stopCore();
+      // Simulate an engine discarded without Dart dispose: Go retains its core,
+      // but the new frontend has no handle with which to stop it.
+      final orphan = await bridge.messengerCreateAsync(
+        'discarded-engine',
+        destination,
+        dbPath,
+        '1w',
+        rnsConfig: store.configPath,
+        muninnServers: const [],
+      );
+      expect(orphan, greaterThan(0));
       expect(
         await service.init(
           muninnAddr: destination,
@@ -168,6 +184,9 @@ ${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n  
       );
       expect(service.currentUserId, id);
       expect(service.currentUsername, 'flutter-rns-renamed');
+      await waitConnected(service);
+      await bridge.messengerDestroyAsync(orphan);
+      expect(await service.createGroup('After engine recreation'), isNotNull);
     },
     skip: Platform.environment['HUGINN_RNS_MUNINN'] == null,
     timeout: const Timeout(Duration(minutes: 4)),

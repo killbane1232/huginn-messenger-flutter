@@ -189,6 +189,9 @@ int messengerCreate(
   String? rnsConfig,
 }) {
   final config = jsonEncode({
+    // The Android process can outlive its Flutter engine. Reclaim only this
+    // database's previous native core when the Dart handle was lost.
+    'replace_existing': true,
     'username': username,
     'muninn': muninnAddr,
     'chunk_ttl': chunkTtl,

@@ -16,15 +16,14 @@ if [[ "$target" != macos ]]; then
   xcrun --sdk iphoneos --show-sdk-path >/dev/null
   xcrun --sdk iphonesimulator --show-sdk-path >/dev/null
 fi
+# Build the reviewed gitlink, never advance to another branch implicitly.
 if [[ -e "$core_dir/.git" ]] && [[ -n "$(git -C "$core_dir" status --porcelain)" ]]; then
   echo "Go submodule has local changes; commit or stash them before building." >&2
   exit 1
 fi
-git -C "$root_dir" submodule sync --recursive -- src/huginn-messenger
-git -C "$root_dir" -c submodule.src/huginn-messenger.branch=main \
-  submodule update --init --recursive --remote --checkout -- src/huginn-messenger
+git -C "$root_dir" submodule update --init --recursive --checkout -- src/huginn-messenger
 core_revision="$(git -C "$core_dir" rev-parse HEAD)"
-echo "Building Apple core from main: $core_revision"
+echo "Building pinned Huginn core: $core_revision"
 mkdir -p "$root_dir/native/apple"
 work_dir="$(mktemp -d "$root_dir/native/apple/build.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT

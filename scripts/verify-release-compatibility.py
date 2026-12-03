@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Fail closed if a production artifact cannot update the v1.0.9 install."""
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+CONTRACT = json.loads((ROOT / 'release/compatibility.json').read_text())
+
+def run(*command):
+    return subprocess.check_output(command, text=True, stderr=subprocess.STDOUT)
+
+def android(apk, tools):
+    badging = run(str(tools / 'aapt'), 'dump', 'badging', str(apk))
+    package = re.search(r"package: name='([^']+)' versionCode='(\d+)'", badging)
+    if not package or package[1] != CONTRACT['android_application_id']:
+        raise SystemExit('Android applicationId does not match the production release')
+    if int(package[2]) <= CONTRACT['minimum_previous_build_number']:
+        raise SystemExit('Android versionCode must increase over the installed release')
+    certificates = run(str(tools / 'apksigner'), 'verify', '--print-certs', str(apk))
+    signers = re.findall(r'Signer #\d+ certificate SHA-256 digest: (\w+)', certificates)
+    if signers != [CONTRACT['android_certificate_sha256']]:
+        raise SystemExit('APK is not signed with the existing production certificate')
+    print(json.dumps({'applicationId': package[1], 'versionCode': int(package[2]), 'certificate_sha256': signers[0]}))
+
+def macos(app):
+    info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
+    if info['CFBundleIdentifier'] != CONTRACT['macos_bundle_id']:
+        raise SystemExit('macOS bundle ID does not match the production release')
+    if int(info['CFBundleVersion']) <= CONTRACT['minimum_previous_build_number']:
+        raise SystemExit('macOS build number must increase over the installed release')
+    run('codesign', '--verify', '--deep', '--strict', str(app))
+    signature = run('codesign', '--display', '--verbose=4', str(app))
+    if 'Signature=adhoc' not in signature or 'TeamIdentifier=not set' not in signature:
+        raise SystemExit('macOS signing mode differs from the current ad-hoc release')
+    print(json.dumps({'bundleId': info['CFBundleIdentifier'], 'build': info['CFBundleVersion'], 'signature': 'adhoc'}))
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--apk', type=Path)
+    group.add_argument('--macos-app', type=Path)
+    parser.add_argument('--android-tools', type=Path)
+    args = parser.parse_args()
+    if args.apk:
+        tools = args.android_tools
+        if tools is None:
+            sdk = Path(os.environ.get('ANDROID_HOME') or os.environ['ANDROID_SDK_ROOT'])
+            tools = max((sdk / 'build-tools').iterdir(), key=lambda p: tuple(int(n) for n in re.findall(r'\d+', p.name)))
+        android(args.apk, tools)
+    else:
+        macos(args.macos_app)
+
+if __name__ == '__main__':
+    main()

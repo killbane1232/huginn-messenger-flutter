@@ -1,5 +1,7 @@
 # Huginn Messenger — Flutter client
 
+`main` поддерживает HTTP/WebRTC и Go RNS с прежними ID и базами данных релиза. [Совместимость обновлений](docs/RELEASE_COMPATIBILITY.md) · [Настройка RNS](docs/RNS_MANUAL_TEST.md). Изолированные тестовые сборки с ID `.rns` остаются в ветке `reticulum`.
+
 Кроссплатформенный Flutter-клиент P2P-мессенджера Huginn. UI написан на Dart,
 а криптография, WebRTC, офлайн-доставка и хранилище сообщений реализованы в отдельном
 Go-ядре. Клиент собирает его из submodule `src/huginn-messenger`, обновляя

@@ -10,8 +10,8 @@ case "$target" in
   *) echo "Usage: $0 [all|linux|android]" >&2; exit 1 ;;
 esac
 
-if [[ "$(uname -s)" != Linux ]]; then
-  echo "Linux is required to build the Linux/Android core libraries." >&2
+if [[ "$(uname -s)" != Linux && "$target" != android ]]; then
+  echo "Use the android target on macOS, or the Linux target on Linux." >&2
   exit 1
 fi
 if command -v go >/dev/null 2>&1; then
@@ -30,7 +30,9 @@ if [[ "$target" != linux ]]; then
     ndk_dir="$(find "$sdk_dir/ndk" -mindepth 1 -maxdepth 1 -type d \
       -name '[0-9]*.[0-9]*.[0-9]*' 2>/dev/null | sort -V | tail -n 1 || true)"
   fi
-  ndk_bin="$ndk_dir/toolchains/llvm/prebuilt/linux-x86_64/bin"
+  host_tag=linux-x86_64
+  [[ "$(uname -s)" != Darwin ]] || host_tag=darwin-x86_64
+  ndk_bin="$ndk_dir/toolchains/llvm/prebuilt/$host_tag/bin"
   for triple in aarch64-linux-android armv7a-linux-androideabi x86_64-linux-android i686-linux-android; do
     if [[ ! -x "$ndk_bin/${triple}24-clang" ]]; then
       echo "Android NDK compiler not found: $ndk_bin/${triple}24-clang. Set ANDROID_NDK_HOME." >&2
@@ -39,16 +41,14 @@ if [[ "$target" != linux ]]; then
   done
 fi
 
-# Never discard local core edits when switching to the current remote main.
+# Build the reviewed gitlink, never advance to another branch implicitly.
 if [[ -e "$core_dir/.git" ]] && [[ -n "$(git -C "$core_dir" status --porcelain)" ]]; then
   echo "Go submodule has local changes; commit or stash them before building." >&2
   exit 1
 fi
-git -C "$root_dir" submodule sync --recursive -- src/huginn-messenger
-git -C "$root_dir" -c submodule.src/huginn-messenger.branch=main \
-  submodule update --init --recursive --remote --checkout -- src/huginn-messenger
+git -C "$root_dir" submodule update --init --recursive --checkout -- src/huginn-messenger
 core_revision="$(git -C "$core_dir" rev-parse HEAD)"
-echo "Building Huginn core from main: $core_revision"
+echo "Building pinned Huginn core: $core_revision"
 
 cd "$core_dir"
 if [[ "$target" != android ]]; then

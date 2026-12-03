@@ -17,7 +17,7 @@ cd "$root_dir"
 "$flutter_bin" test
 "$root_dir/scripts/build-apple-core.sh" "$target"
 if [[ "$target" != ios ]]; then
-  "$flutter_bin" build macos --release
+  "$flutter_bin" build macos --release --build-name="$(sed -nE 's/^version: *([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' pubspec.yaml)"
   echo "macOS app: build/macos/Build/Products/Release/huginn_messenger.app"
 fi
 if [[ "$target" != macos ]]; then

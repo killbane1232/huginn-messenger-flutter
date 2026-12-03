@@ -15,7 +15,8 @@ val hasReleaseSigning =
         releaseKeyPassword,
     ).all { !it.isNullOrBlank() }
 
-if (System.getenv("CI").equals("true", ignoreCase = true) && !hasReleaseSigning) {
+val releaseRequested = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+if ((System.getenv("CI").equals("true", ignoreCase = true) || releaseRequested) && !hasReleaseSigning) {
     throw GradleException(
         "Android release signing is not configured. Set ANDROID_KEYSTORE_PATH, " +
             "ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD.",
@@ -54,13 +55,13 @@ android {
 
     buildTypes {
         release {
-            // Local development keeps Flutter's debug-key fallback. CI must provide
-            // the persistent release key and is rejected above if it does not.
+            // Production builds must use the persistent release key. Never sign
+            // a release APK with a developer debug key.
             signingConfig =
                 if (hasReleaseSigning) {
                     signingConfigs.getByName("release")
                 } else {
-                    signingConfigs.getByName("debug")
+                    null
                 }
         }
     }

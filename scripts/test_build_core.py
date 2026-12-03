@@ -43,6 +43,9 @@ class BuildCoreTest(unittest.TestCase):
 
         binaries = self.directory / "bin"
         binaries.mkdir()
+        fake_uname = binaries / "uname"
+        fake_uname.write_text("#!/bin/sh\necho Linux\n")
+        fake_uname.chmod(0o755)
         fake_go = binaries / "go"
         fake_go.write_text("""#!/usr/bin/env python3
 import json
@@ -93,29 +96,29 @@ output.with_suffix('.h').write_text('generated header')
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
 
-    def test_build_fetches_main_and_packages_every_platform(self):
-        # Even a local branch override must not select an old revision.
+    def test_build_pins_core_and_packages_every_platform(self):
+        # A branch override must not replace the reviewed gitlink.
         self.git(self.checkout, "config", "submodule.src/huginn-messenger.branch", "missing-branch")
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stdout)
         core = self.checkout / "src/huginn-messenger"
-        self.assertEqual(self.git(core, "rev-parse", "HEAD"), self.latest)
+        self.assertEqual(self.git(core, "rev-parse", "HEAD"), self.first)
         self.assertIn(self.first, self.git(self.checkout, "ls-tree", "HEAD", "src/huginn-messenger"))
         linux = self.checkout / "native/linux/amd64/libhuginn_messenger.so"
-        self.assertEqual(json.loads(linux.read_text())["source"], "second")
+        self.assertEqual(json.loads(linux.read_text())["source"], "first")
         self.assertEqual(json.loads(linux.read_text())["GOOS"], "linux")
         self.assertEqual((self.checkout / "native/include/libhuginn_messenger.h").read_text(), "generated header")
         for abi, arch, arm in (("arm64-v8a", "arm64", ""), ("armeabi-v7a", "arm", "7"), ("x86_64", "amd64", ""), ("x86", "386", "")):
             library = self.checkout / f"android/app/src/main/jniLibs/{abi}/libhuginn_messenger.so"
             payload = json.loads(library.read_text())
             self.assertEqual((payload["GOOS"], payload["GOARCH"], payload["GOARM"], payload["CGO_ENABLED"]), ("android", arch, arm, "1"))
-            self.assertEqual(payload["source"], "second")
+            self.assertEqual(payload["source"], "first")
             self.assertTrue(payload["CC"].endswith("24-clang"))
-        third = self.advance_core("third")
+        self.advance_core("third")
         result = self.build("linux")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(self.git(core, "rev-parse", "HEAD"), third)
-        self.assertEqual(json.loads(linux.read_text())["source"], "third")
+        self.assertEqual(self.git(core, "rev-parse", "HEAD"), self.first)
+        self.assertEqual(json.loads(linux.read_text())["source"], "first")
 
     def test_dirty_core_is_preserved(self):
         self.assertEqual(self.build("linux").returncode, 0)
@@ -127,14 +130,14 @@ output.with_suffix('.h').write_text('generated header')
         self.assertIn("local changes", result.stdout)
         self.assertEqual(source.read_text(), "local edit")
 
-    def test_fetch_failure_stops_before_compiling(self):
+    def test_pinned_checkout_builds_without_remote(self):
         self.assertEqual(self.build("linux").returncode, 0)
         library = self.checkout / "native/linux/amd64/libhuginn_messenger.so"
         library.write_text("previous artifact")
         self.upstream.rename(self.directory / "unavailable-core")
         result = self.build("linux")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(library.read_text(), "previous artifact")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(json.loads(library.read_text())["source"], "first")
 
     def test_linux_build_does_not_require_ndk(self):
         self.env["ANDROID_NDK_HOME"] = str(self.directory / "missing-ndk")

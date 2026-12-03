@@ -130,6 +130,16 @@ jobs:
           umask 077
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/huginn-release.jks"
 
+      - name: Verify release key before compilation
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          keytool -exportcert -keystore "$RUNNER_TEMP/huginn-release.jks" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" \
+            -file "$RUNNER_TEMP/huginn-release.cer"
+          python3 scripts/verify-release-compatibility.py --certificate "$RUNNER_TEMP/huginn-release.cer"
+
       - name: Build pinned Huginn core libraries
         run: scripts/build-core-libraries.sh
 

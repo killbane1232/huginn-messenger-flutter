@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Fail closed if a production artifact cannot update the v1.0.9 install."""
 import argparse
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,13 @@ CONTRACT = json.loads((ROOT / 'release/compatibility.json').read_text())
 def run(*command):
     return subprocess.check_output(command, text=True, stderr=subprocess.STDOUT)
 
+def verify_certificates(certificates):
+    fingerprints = [hashlib.sha256(certificate).hexdigest() for certificate in certificates]
+    expected = CONTRACT['android_certificate_sha256']
+    if fingerprints != [expected]:
+        raise SystemExit(f'Production certificate mismatch: expected {expected}, observed {fingerprints}')
+    return fingerprints[0]
+
 def android(apk, tools):
     badging = run(str(tools / 'aapt'), 'dump', 'badging', str(apk))
     package = re.search(r"package: name='([^']+)' versionCode='(\d+)'", badging)
@@ -21,11 +30,12 @@ def android(apk, tools):
         raise SystemExit('Android applicationId does not match the production release')
     if int(package[2]) <= CONTRACT['minimum_previous_build_number']:
         raise SystemExit('Android versionCode must increase over the installed release')
-    certificates = run(str(tools / 'apksigner'), 'verify', '--print-certs', str(apk))
-    signers = re.findall(r'Signer #\d+ certificate SHA-256 digest: (\w+)', certificates)
-    if signers != [CONTRACT['android_certificate_sha256']]:
-        raise SystemExit('APK is not signed with the existing production certificate')
-    print(json.dumps({'applicationId': package[1], 'versionCode': int(package[2]), 'certificate_sha256': signers[0]}))
+    # Hash the actual DER certificate; human-readable signer labels vary by SDK.
+    output = run(str(tools / 'apksigner'), 'verify', '--print-certs-pem', str(apk))
+    certificates = [base64.b64decode(pem) for pem in re.findall(
+        r'-----BEGIN CERTIFICATE-----\s*(.*?)\s*-----END CERTIFICATE-----', output, re.S)]
+    fingerprint = verify_certificates(certificates)
+    print(json.dumps({'applicationId': package[1], 'versionCode': int(package[2]), 'certificate_sha256': fingerprint}))
 
 def macos(app):
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
@@ -44,6 +54,7 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--apk', type=Path)
     group.add_argument('--macos-app', type=Path)
+    group.add_argument('--certificate', type=Path, help='DER release certificate exported by keytool')
     parser.add_argument('--android-tools', type=Path)
     args = parser.parse_args()
     if args.apk:
@@ -52,8 +63,10 @@ def main():
             sdk = Path(os.environ.get('ANDROID_HOME') or os.environ['ANDROID_SDK_ROOT'])
             tools = max((sdk / 'build-tools').iterdir(), key=lambda p: tuple(int(n) for n in re.findall(r'\d+', p.name)))
         android(args.apk, tools)
-    else:
+    elif args.macos_app:
         macos(args.macos_app)
+    else:
+        print(json.dumps({'certificate_sha256': verify_certificates([args.certificate.read_bytes()])}))
 
 if __name__ == '__main__':
     main()

@@ -7,6 +7,8 @@ class AppConfig {
   Map<String, MuninnIceConfig> muninnIce;
   String chunkTtl;
   String dbPath;
+  String rnsConfig;
+  bool get isRns => muninnAddr.startsWith('rns://');
 
   AppConfig({
     this.username = '',
@@ -15,6 +17,7 @@ class AppConfig {
     Map<String, MuninnIceConfig> muninnIce = const {},
     this.chunkTtl = '1w',
     this.dbPath = 'huginn.db',
+    this.rnsConfig = '',
   }) : muninnServers = List.of(muninnServers),
        muninnIce = {
          for (final entry in muninnIce.entries)
@@ -43,6 +46,7 @@ class AppConfig {
   }
 
   factory AppConfig.fromJson(Map<String, dynamic> json) => AppConfig(
+    rnsConfig: json['rns_config'] as String? ?? '',
     username: json['username'] as String? ?? '',
     muninnAddr: json['muninn'] as String? ?? '',
     muninnServers: (json['muninn_servers'] as List?)?.cast<String>() ?? [],
@@ -59,6 +63,12 @@ class AppConfig {
   static bool isValidMuninnAddr(String value) {
     try {
       final uri = Uri.parse(value.trim());
+      if (uri.scheme == 'rns') {
+        return RegExp(
+          r'^rns://[0-9a-f]{32}$',
+          caseSensitive: false,
+        ).hasMatch(value.trim());
+      }
       return (uri.scheme == 'http' || uri.scheme == 'https') &&
           uri.host.isNotEmpty &&
           !RegExp(r'[\s%]').hasMatch(uri.host) &&
@@ -84,6 +94,7 @@ class AppConfig {
   }
 
   Map<String, dynamic> toJson() => {
+    'rns_config': rnsConfig,
     'username': username,
     'muninn': muninnAddr,
     'muninn_servers': muninnServers,

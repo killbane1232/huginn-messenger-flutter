@@ -1,7 +1,7 @@
 name: huginn_messenger
 description: "Huginn Messenger Flutter app."
 publish_to: 'none'
-version: 1.0.1+2
+version: 1.0.10+61
 
 environment:
   sdk: ^3.12.2
@@ -25,6 +25,7 @@ dependencies:
   sqlite3: ^3.9.2
 
 dev_dependencies:
+  path_provider_platform_interface: ^2.1.2
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0

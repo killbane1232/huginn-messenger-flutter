@@ -1,0 +1,10 @@
+{
+  "baseline_release": "v1.0.9",
+  "android_application_id": "com.example.huginn_messenger",
+  "android_certificate_sha256": "2fe6ef85d492cceb07f5289e52cc7b5ea961b27ed18022c39e2f581b64d4c6e0",
+  "macos_bundle_id": "com.huginn.huginnMessenger",
+  "macos_signature": "adhoc",
+  "minimum_previous_build_number": 60,
+  "core_database": "huginn.db",
+  "frontend_database": "frontend.sqlite"
+}

@@ -44,6 +44,14 @@ class MainActivity : FlutterActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PLATFORM_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
+                "setRnsMulticastEnabled" -> {
+                    try {
+                        RnsMulticast.setEnabled(applicationContext, call.argument<Boolean>("enabled") == true)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("RNS_MULTICAST_FAILED", e.message, null)
+                    }
+                }
                 "getDownloadsDir" -> {
                     val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                     result.success("${dir.absolutePath}/Huginn")

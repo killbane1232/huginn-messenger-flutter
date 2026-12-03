@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -185,6 +186,7 @@ int messengerCreate(
   String chunkTtl, {
   List<String>? muninnServers,
   Map<String, dynamic>? muninnIce,
+  String? rnsConfig,
 }) {
   final config = jsonEncode({
     'username': username,
@@ -192,6 +194,7 @@ int messengerCreate(
     'chunk_ttl': chunkTtl,
     'muninn_servers': ?muninnServers,
     'muninn_ice': ?muninnIce,
+    'rns_config': ?rnsConfig,
   }).toNativeUtf8();
   final db = dbPath.toNativeUtf8();
   try {
@@ -355,3 +358,27 @@ String messengerCancelFileDownload(int handle, String fileId) {
     calloc.free(id);
   }
 }
+
+// Native startup can wait for an RNS route. Keep the platform UI thread free.
+Future<int> messengerCreateAsync(
+  String username,
+  String muninnAddr,
+  String dbPath,
+  String chunkTtl, {
+  List<String>? muninnServers,
+  Map<String, dynamic>? muninnIce,
+  String? rnsConfig,
+}) => Isolate.run(
+  () => messengerCreate(
+    username,
+    muninnAddr,
+    dbPath,
+    chunkTtl,
+    muninnServers: muninnServers,
+    muninnIce: muninnIce,
+    rnsConfig: rnsConfig,
+  ),
+);
+
+Future<void> messengerDestroyAsync(int handle) =>
+    Isolate.run(() => messengerDestroy(handle));

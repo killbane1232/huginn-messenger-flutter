@@ -58,6 +58,7 @@ jobs:
             }
             git checkout --detach "$source_sha"
           fi
+          git submodule update --init --recursive --checkout
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: subosito/flutter-action@v2
@@ -67,7 +68,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version-file: src/huginn-messenger/go.mod
           cache: false
 
       - name: Install Android NDK
@@ -129,7 +130,7 @@ jobs:
           umask 077
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/huginn-release.jks"
 
-      - name: Build Huginn core libraries from latest main
+      - name: Build pinned Huginn core libraries
         run: scripts/build-core-libraries.sh
 
       - name: Build Flutter APK
@@ -142,6 +143,9 @@ jobs:
           flutter build apk --release
           --build-name="${{ steps.version.outputs.name }}"
           --build-number="${{ steps.version.outputs.code }}"
+
+      - name: Verify Android update identity and signing certificate
+        run: python3 scripts/verify-release-compatibility.py --apk build/app/outputs/flutter-apk/app-release.apk
 
       - name: Build Flutter Linux app
         run: >-
@@ -188,6 +192,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.build.outputs.source_sha }}
+          submodules: recursive
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -195,7 +200,7 @@ jobs:
           cache: true
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version-file: src/huginn-messenger/go.mod
           cache: false
       - name: Build macOS app
         env:
@@ -211,6 +216,10 @@ jobs:
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: bash scripts/package-macos.sh "$VERSION"
+      - name: Verify packaged macOS identity and signature
+        run: |
+          pkgutil --expand-full build/packages/*.pkg "$RUNNER_TEMP/verify-macos-package"
+          python3 scripts/verify-release-compatibility.py --macos-app "$RUNNER_TEMP/verify-macos-package/Payload/Applications/huginn_messenger.app"
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos

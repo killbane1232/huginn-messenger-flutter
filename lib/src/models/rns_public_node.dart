@@ -97,7 +97,10 @@ class RnsPublicNode {
 }
 
 class RnsNodeProbe {
-  const RnsNodeProbe(this.node, this.address, this.latency);
+  const RnsNodeProbe(this.node, this.address, this.latency, {this.released});
+
+  /// Completes when the preliminary probe socket has been closed.
+  final Future<void>? released;
   final RnsPublicNode node;
 
   /// Pin the address validated by the probe rather than resolving again in Go.

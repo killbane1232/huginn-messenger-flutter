@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import '../models/rns_settings.dart';
+import '../services/rns_search_cancellation.dart';
 
 class RnsSetupScreen extends StatefulWidget {
   const RnsSetupScreen({
@@ -9,8 +10,10 @@ class RnsSetupScreen extends StatefulWidget {
     this.initialError,
     required this.onConnect,
     this.progress,
+    this.onCancel,
   });
   final ValueListenable<String>? progress;
+  final VoidCallback? onCancel;
   final RnsSettings? initial;
   final String? initialError;
   final Future<void> Function(RnsSettings) onConnect;
@@ -29,6 +32,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
   );
   late String? _error = widget.initialError;
   bool _busy = false;
+  bool _cancelling = false;
   late RnsInterfaceMode _mode = widget.initial?.mode ?? RnsInterfaceMode.auto;
 
   @override
@@ -59,6 +63,8 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
     setState(() => _busy = true);
     try {
       await widget.onConnect(settings);
+    } on RnsSearchCancelled {
+      if (mounted) setState(() => _error = 'Connection search cancelled.');
     } catch (error) {
       if (mounted) {
         setState(
@@ -67,7 +73,12 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
         );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _cancelling = false;
+        });
+      }
     }
   }
 
@@ -188,6 +199,16 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                 child: Text(_busy ? 'Connecting…' : 'Connect'),
               ),
               if (_busy) ...[
+                if (widget.onCancel != null)
+                  TextButton(
+                    onPressed: _cancelling
+                        ? null
+                        : () {
+                            setState(() => _cancelling = true);
+                            widget.onCancel!();
+                          },
+                    child: Text(_cancelling ? 'Cancelling…' : 'Cancel search'),
+                  ),
                 const SizedBox(height: 16),
                 const LinearProgressIndicator(),
                 const SizedBox(height: 8),
@@ -199,7 +220,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                 else
                   Text(
                     _mode.usesPublic
-                        ? 'Finding and verifying public nodes may take a few minutes.'
+                        ? 'Checks every suitable public node until Muninn is reached. You can cancel the search.'
                         : 'Discovering the route can take up to a minute.',
                   ),
               ],

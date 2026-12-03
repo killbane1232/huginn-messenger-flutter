@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/src/models/rns_settings.dart';
@@ -5,6 +6,7 @@ import 'package:huginn_messenger/src/models/rns_public_node.dart';
 import 'package:huginn_messenger/src/services/rns_connector.dart';
 import 'package:huginn_messenger/src/services/rns_node_directory.dart';
 import 'package:huginn_messenger/src/services/rns_settings_store.dart';
+import 'package:huginn_messenger/src/services/rns_search_cancellation.dart';
 import 'rns_node_directory_test.dart' show node, response;
 
 const destination = 'rns://0123456789abcdef0123456789abcdef';
@@ -36,6 +38,139 @@ void main() {
     );
   });
   tearDown(() => dir.delete(recursive: true));
+  RnsNodeDirectory manyNodes(int count, void Function() onProbe) =>
+      RnsNodeDirectory(
+        cacheDirectory: dir,
+        fetch: (_) async =>
+            response(List.generate(count, (i) => node('8.8.4.${i + 1}'))),
+        probe: (n) async {
+          onProbe();
+          return RnsNodeProbe(n, InternetAddress(n.host), Duration.zero);
+        },
+      );
+  test(
+    'continues past 12 TCP nodes and 3 RNS attempts until the 25th route works',
+    () async {
+      var probes = 0;
+      final tried = <String>[];
+      final connector = RnsConnector(
+        store: store,
+        directory: manyNodes(50, () => probes++),
+        stop: () async {},
+        activate: (settings, verify) async {
+          tried.add(settings.host);
+          return tried.length == 25;
+        },
+      );
+      final selected = await connector.connect(automatic, onStatus: (_) {});
+      expect(tried, hasLength(25));
+      expect(tried.toSet(), hasLength(25));
+      expect(probes, 36);
+      expect(selected.host, tried.last);
+      expect((await store.load())!.host, tried.last);
+    },
+  );
+  test(
+    'failure is reported only after every reachable node was tried',
+    () async {
+      await store.save(manual);
+      var probes = 0;
+      final tried = <String>[];
+      final connector = RnsConnector(
+        store: store,
+        directory: manyNodes(29, () => probes++),
+        stop: () async {},
+        activate: (settings, verify) async {
+          if (!verify) return true;
+          tried.add(settings.host);
+          return false;
+        },
+      );
+      await expectLater(
+        connector.connect(automatic, onStatus: (_) {}),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('all 29'),
+          ),
+        ),
+      );
+      expect(probes, 29);
+      expect(tried.toSet(), hasLength(29));
+      expect((await store.load())!.host, manual.host);
+      expect(
+        await File(store.configPath).readAsString(),
+        manual.toReticulumConfig(),
+      );
+    },
+  );
+  test(
+    'cancelling RNS verification restores the previous connection',
+    () async {
+      await store.save(manual);
+      final control = RnsSearchCancellation();
+      final started = Completer<void>();
+      var attempts = 0;
+      var restored = false;
+      final connector = RnsConnector(
+        store: store,
+        directory: directory,
+        cancellation: control,
+        stop: () async {},
+        activate: (settings, verify) async {
+          if (!verify) {
+            restored = true;
+            return true;
+          }
+          attempts++;
+          started.complete();
+          return control.wait(Completer<bool>().future);
+        },
+      );
+      final result = expectLater(
+        connector.connect(automatic, onStatus: (_) {}),
+        throwsA(isA<RnsSearchCancelled>()),
+      );
+      await started.future;
+      connector.cancel();
+      await result;
+      expect(attempts, 1);
+      expect(restored, isTrue);
+      expect((await store.load())!.host, manual.host);
+    },
+  );
+  test('cancellation waits for core initialization before restoring', () async {
+    await store.save(manual);
+    final started = Completer<void>();
+    final initialized = Completer<bool>();
+    var restored = false;
+    final connector = RnsConnector(
+      store: store,
+      directory: directory,
+      stop: () async {},
+      activate: (settings, verify) async {
+        if (!verify) {
+          restored = true;
+          return true;
+        }
+        started.complete();
+        return initialized.future;
+      },
+    );
+    final result = expectLater(
+      connector.connect(automatic, onStatus: (_) {}),
+      throwsA(isA<RnsSearchCancelled>()),
+    );
+    await started.future;
+    connector.cancel();
+    await Future<void>.delayed(Duration.zero);
+    expect(restored, isFalse);
+    initialized.complete(true);
+    await result;
+    expect(restored, isTrue);
+    expect((await store.load())!.host, manual.host);
+  });
   test(
     'combined mode verifies Internet without a possible LAN shortcut',
     () async {

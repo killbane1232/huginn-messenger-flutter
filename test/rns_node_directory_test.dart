@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/src/models/rns_public_node.dart';
 import 'package:huginn_messenger/src/services/rns_node_directory.dart';
+import 'package:huginn_messenger/src/services/rns_search_cancellation.dart';
 
 Map<String, dynamic> node(String host, {int port = 4242}) => {
   'name': host,
@@ -99,7 +101,7 @@ void main() {
     },
   );
   test(
-    'ranks measured latency, deduplicates, bounds parallel probes and observes cooldown',
+    'ranks each batch, deduplicates, bounds parallel probes and allows retry',
     () async {
       final dir = await Directory.systemTemp.createTemp('rns-directory-test-');
       addTearDown(() => dir.delete(recursive: true));
@@ -130,7 +132,7 @@ void main() {
           );
         },
       );
-      final ranked = await directory.find(onStatus: (_) {});
+      final ranked = await collect(directory);
       expect(
         ranked.map((r) => r.latency.inMilliseconds),
         orderedEquals(List.generate(8, (i) => i)),
@@ -138,33 +140,112 @@ void main() {
       expect(fetches, 2);
       expect(probes, 8);
       expect(peak, lessThanOrEqualTo(3));
-      await expectLater(directory.find(onStatus: (_) {}), throwsStateError);
-      expect(probes, 8);
+      expect(await collect(directory), hasLength(8));
+      expect(probes, 16);
       expect(fetches, 2);
       now = now.add(const Duration(minutes: 16));
-      expect(await directory.find(onStatus: (_) {}), hasLength(8));
+      expect(await collect(directory), hasLength(8));
       expect(fetches, 2);
     },
   );
+  test('checks the entire directory beyond the old 12-node limit', () async {
+    final dir = await Directory.systemTemp.createTemp('rns-sample-test-');
+    addTearDown(() => dir.delete(recursive: true));
+    var probes = 0;
+    final directory = RnsNodeDirectory(
+      cacheDirectory: dir,
+      fetch: (_) async =>
+          response(List.generate(100, (i) => node('node$i.example'))),
+      probe: (_) async {
+        probes++;
+        return null;
+      },
+    );
+    expect(await collect(directory), isEmpty);
+    expect(probes, 100);
+  });
   test(
-    'sample size is bounded even when the public directory is large',
+    'stopping after a successful batch does not probe later nodes',
     () async {
-      final dir = await Directory.systemTemp.createTemp('rns-sample-test-');
+      final dir = await Directory.systemTemp.createTemp('rns-batch-stop-');
       addTearDown(() => dir.delete(recursive: true));
       var probes = 0;
       final directory = RnsNodeDirectory(
         cacheDirectory: dir,
         fetch: (_) async =>
-            response(List.generate(100, (i) => node('node$i.example'))),
+            response(List.generate(40, (i) => node('node$i.example'))),
+        probe: (n) async {
+          probes++;
+          return RnsNodeProbe(n, InternetAddress('1.1.1.1'), Duration.zero);
+        },
+      );
+      final first = await directory.scan(onStatus: (_) {}).first;
+      expect(first.total, 40);
+      expect(first.checked, RnsNodeDirectory.batchSize);
+      expect(probes, RnsNodeDirectory.batchSize);
+    },
+  );
+  test(
+    'cancellation interrupts pending probes and starts no more work',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('rns-cancel-probe-');
+      addTearDown(() => dir.delete(recursive: true));
+      final cancellation = RnsSearchCancellation();
+      final started = Completer<void>();
+      final release = Completer<void>();
+      var probes = 0;
+      final directory = RnsNodeDirectory(
+        cacheDirectory: dir,
+        fetch: (_) async =>
+            response(List.generate(40, (i) => node('node$i.example'))),
         probe: (_) async {
           probes++;
+          if (probes == RnsNodeDirectory.concurrency) started.complete();
+          await release.future;
           return null;
         },
       );
-      await expectLater(directory.find(onStatus: (_) {}), throwsStateError);
-      expect(probes, RnsNodeDirectory.maxProbes);
+      final result = expectLater(
+        directory.scan(onStatus: (_) {}, cancellation: cancellation).toList(),
+        throwsA(isA<RnsSearchCancelled>()),
+      );
+      await started.future;
+      cancellation.cancel();
+      await result.timeout(const Duration(seconds: 1));
+      expect(probes, RnsNodeDirectory.concurrency);
+      release.complete();
     },
   );
+  test('next batch waits for previous probe sockets to be released', () async {
+    final dir = await Directory.systemTemp.createTemp('rns-probe-release-');
+    addTearDown(() => dir.delete(recursive: true));
+    final released = Completer<void>();
+    var probes = 0;
+    final directory = RnsNodeDirectory(
+      cacheDirectory: dir,
+      fetch: (_) async =>
+          response(List.generate(13, (i) => node('node$i.example'))),
+      probe: (n) async {
+        probes++;
+        return RnsNodeProbe(
+          n,
+          InternetAddress('1.1.1.1'),
+          Duration.zero,
+          released: released.future,
+        );
+      },
+    );
+    final first = Completer<void>();
+    final done = directory.scan(onStatus: (_) {}).forEach((batch) {
+      if (!first.isCompleted) first.complete();
+    });
+    await first.future;
+    await Future<void>.delayed(Duration.zero);
+    expect(probes, 12);
+    released.complete();
+    await done;
+    expect(probes, 13);
+  });
   test(
     'short directory outage uses recent cache; expired cache fails explicitly',
     () async {
@@ -185,12 +266,16 @@ void main() {
           const Duration(milliseconds: 10),
         ),
       );
-      expect(await directory.find(onStatus: (_) {}), hasLength(1));
+      expect(await collect(directory), hasLength(1));
       offline = true;
       now = now.add(const Duration(hours: 7));
-      expect(await directory.find(onStatus: (_) {}), hasLength(1));
+      expect(await collect(directory), hasLength(1));
       now = now.add(const Duration(hours: 18));
-      await expectLater(directory.find(onStatus: (_) {}), throwsStateError);
+      await expectLater(collect(directory), throwsStateError);
     },
   );
 }
+
+Future<List<RnsNodeProbe>> collect(RnsNodeDirectory directory) async => [
+  await for (final batch in directory.scan(onStatus: (_) {})) ...batch.nodes,
+];

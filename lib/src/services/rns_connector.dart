@@ -5,6 +5,7 @@ import '../models/rns_public_node.dart';
 import '../models/rns_settings.dart';
 import 'messenger_service.dart';
 import 'rns_node_directory.dart';
+import 'rns_search_cancellation.dart';
 import 'rns_settings_store.dart';
 
 /// Selection is committed only after an authenticated RNS request to Muninn
@@ -15,51 +16,76 @@ class RnsConnector {
     required this.directory,
     required this.activate,
     required this.stop,
-  });
+    RnsSearchCancellation? cancellation,
+  }) : cancellation = cancellation ?? RnsSearchCancellation();
   final RnsSettingsStore store;
   final RnsNodeDirectory directory;
   final Future<bool> Function(RnsSettings settings, bool verify) activate;
   final Future<void> Function() stop;
-  static const maxRouteAttempts = 3;
+  final RnsSearchCancellation cancellation;
+
+  void cancel() => cancellation.cancel();
 
   factory RnsConnector.forService(
     MessengerService service,
     RnsSettingsStore store, {
     RnsNodeDirectory? directory,
     String? dbPath,
-  }) => RnsConnector(
-    store: store,
-    directory: directory ?? RnsNodeDirectory(cacheDirectory: store.directory),
-    stop: service.stopCore,
-    activate: (settings, verify) async {
-      final ok = await service.init(
-        muninnAddr: settings.address,
-        muninnServers: const [],
-        dbPath: dbPath,
-        rnsConfig: store.configPath,
-        useAutoInterface: settings.usesAuto,
-      );
-      if (!ok || !verify) return ok;
-      if (service.muninnConnectionState == MuninnConnectionState.connected) {
-        return true;
-      }
-      try {
-        await service.events
-            .firstWhere(
-              (event) =>
-                  event is MuninnConnectionEvent &&
-                  event.state == MuninnConnectionState.connected,
-            )
-            .timeout(const Duration(seconds: 60));
-        return true;
-      } on TimeoutException {
-        return false;
-      }
-    },
-  );
+  }) {
+    final control = RnsSearchCancellation();
+    return RnsConnector(
+      store: store,
+      directory: directory ?? RnsNodeDirectory(cacheDirectory: store.directory),
+      cancellation: control,
+      stop: service.stopCore,
+      activate: (settings, verify) async {
+        // Never race cancellation against native initialization: shutdown must
+        // wait for its handle before another core can be created.
+        final ok = await service.init(
+          muninnAddr: settings.address,
+          muninnServers: const [],
+          dbPath: dbPath,
+          rnsConfig: store.configPath,
+          useAutoInterface: settings.usesAuto,
+        );
+        if (!ok || !verify) return ok;
+        control.check();
+        if (service.muninnConnectionState == MuninnConnectionState.connected) {
+          return true;
+        }
+        final connected = Completer<bool>();
+        final subscription = service.events.listen((event) {
+          if (event is MuninnConnectionEvent &&
+              event.state == MuninnConnectionState.connected &&
+              !connected.isCompleted) {
+            connected.complete(true);
+          }
+        });
+        final timer = Timer(const Duration(seconds: 60), () {
+          if (!connected.isCompleted) connected.complete(false);
+        });
+        try {
+          return await control.wait(connected.future);
+        } finally {
+          timer.cancel();
+          await subscription.cancel();
+        }
+      },
+    );
+  }
 
-  Future<bool> _try(RnsSettings settings, {required bool verify}) async {
+  Future<bool> _try(
+    RnsSettings settings, {
+    required bool verify,
+    bool restoring = false,
+  }) async {
+    void check() {
+      if (!restoring) cancellation.check();
+    }
+
+    check();
     await stop();
+    check();
     if (verify && settings.usesPublic && settings.usesAuto) {
       // LAN discovery must not make an isolated Internet node appear usable.
       final tcpOnly = RnsSettings.fromJson({
@@ -67,19 +93,30 @@ class RnsConnector {
         'mode': RnsInterfaceMode.publicNode.name,
       });
       await store.writeConfig(tcpOnly);
-      if (!await activate(tcpOnly, true)) return false;
+      check();
+      final verified = await activate(tcpOnly, true);
+      check();
+      if (!verified) return false;
       await stop();
+      check();
       await store.writeConfig(settings);
-      return activate(settings, false);
+      check();
+      final ok = await activate(settings, false);
+      check();
+      return ok;
     }
     await store.writeConfig(settings);
-    return activate(settings, verify);
+    check();
+    final ok = await activate(settings, verify);
+    check();
+    return ok;
   }
 
   Future<RnsSettings> connect(
     RnsSettings settings, {
     required void Function(String) onStatus,
   }) async {
+    cancellation.check();
     final error = settings.validationError;
     if (error != null) throw FormatException(error);
     RnsSettings? previous;
@@ -88,6 +125,7 @@ class RnsConnector {
     } catch (_) {}
     var changed = false;
     try {
+      cancellation.check();
       if (!settings.usesPublic) {
         changed = true;
         if (!await _try(settings, verify: false)) {
@@ -96,9 +134,10 @@ class RnsConnector {
         await store.saveConnection(settings);
         return settings;
       }
-      // A known working endpoint avoids scanning the directory on each restart.
+      final tried = <String>{};
       final savedAddress = InternetAddress.tryParse(settings.host);
       if (savedAddress != null && RnsPublicNode.isPublicAddress(savedAddress)) {
+        tried.add('${savedAddress.address}:${settings.port}');
         onStatus('Checking the previously selected public node…');
         changed = true;
         try {
@@ -106,36 +145,58 @@ class RnsConnector {
             await store.saveConnection(settings);
             return settings;
           }
+        } on RnsSearchCancelled {
+          rethrow;
         } catch (_) {}
         await stop();
       }
-      final ranked = await directory.find(onStatus: onStatus);
       var attempt = 0;
-      for (final result in ranked.take(maxRouteAttempts)) {
-        attempt++;
-        final candidate = settings.withNode(
-          host: result.address.address,
-          port: result.node.port,
-          name: result.node.name,
-          latencyMs: result.latency.inMilliseconds,
-        );
-        onStatus(
-          'Verifying RNS route to Muninn via ${result.node.name} ($attempt/${ranked.length.clamp(1, maxRouteAttempts)})…',
-        );
-        changed = true;
-        try {
-          if (await _try(candidate, verify: true)) {
-            await store.saveConnection(candidate);
-            onStatus(
-              'Connected via ${candidate.nodeName} · TCP ${candidate.nodeLatencyMs} ms',
-            );
-            return candidate;
+      var total = 0;
+      var reachable = 0;
+      await for (final batch in directory.scan(
+        onStatus: onStatus,
+        cancellation: cancellation,
+      )) {
+        cancellation.check();
+        total = batch.total;
+        reachable += batch.nodes.length;
+        for (final result in batch.nodes) {
+          cancellation.check();
+          // DNS aliases and the previously checked saved endpoint need only
+          // one RNS attempt per search.
+          if (!tried.add('${result.address.address}:${result.node.port}')) {
+            continue;
           }
-        } catch (_) {}
-        await stop();
+          attempt++;
+          final candidate = settings.withNode(
+            host: result.address.address,
+            port: result.node.port,
+            name: result.node.name,
+            latencyMs: result.latency.inMilliseconds,
+          );
+          onStatus(
+            'Verifying RNS route via ${result.node.name} · candidate $attempt; TCP checked ${batch.checked}/$total…',
+          );
+          changed = true;
+          try {
+            if (await _try(candidate, verify: true)) {
+              await store.saveConnection(candidate);
+              onStatus(
+                'Connected via ${candidate.nodeName} · TCP ${candidate.nodeLatencyMs} ms',
+              );
+              return candidate;
+            }
+          } on RnsSearchCancelled {
+            rethrow;
+          } catch (_) {}
+          await stop();
+        }
       }
+      cancellation.check();
       throw StateError(
-        'Public TCP nodes are reachable, but none of the tested nodes reached this Muninn over RNS. Check that Muninn is connected to the same wider network.',
+        reachable == 0
+            ? 'Checked all $total suitable directory nodes: no reachable public TCP nodes. Check Internet access or use TCP manually.'
+            : 'Checked all $total suitable directory nodes. No tested RNS route reached this Muninn. Check that Muninn is connected to the same wider network.',
       );
     } catch (error) {
       if (changed) {
@@ -143,7 +204,7 @@ class RnsConnector {
         if (previous != null) {
           onStatus('Restoring the previous RNS connection…');
           try {
-            if (!await _try(previous, verify: false)) {
+            if (!await _try(previous, verify: false, restoring: true)) {
               throw StateError('Could not restart the previous connection');
             }
           } catch (_) {

@@ -60,6 +60,7 @@ class _HuginnAppState extends State<HuginnApp> {
   bool _needsLogin = false;
   bool _needsNetwork = false;
   RnsSettings? _rnsSettings;
+  RnsConnector? _rnsConnector;
   final _rnsProgress = ValueNotifier<String>('Connecting to Reticulum…');
   String? _error;
   String? _pendingNotificationChatId;
@@ -241,12 +242,19 @@ class _HuginnAppState extends State<HuginnApp> {
 
   Future<void> _connectRns(RnsSettings settings) async {
     final store = await RnsSettingsStore.open();
-    final selected = await RnsConnector.forService(_service, store).connect(
-      settings,
-      onStatus: (value) {
-        if (mounted) _rnsProgress.value = value;
-      },
-    );
+    final connector = RnsConnector.forService(_service, store);
+    _rnsConnector = connector;
+    late final RnsSettings selected;
+    try {
+      selected = await connector.connect(
+        settings,
+        onStatus: (value) {
+          if (mounted) _rnsProgress.value = value;
+        },
+      );
+    } finally {
+      if (identical(_rnsConnector, connector)) _rnsConnector = null;
+    }
     _eventSub ??= _service.events.listen(_onAppEvent);
     unawaited(_initPlatformServices());
     if (mounted) {
@@ -259,6 +267,12 @@ class _HuginnAppState extends State<HuginnApp> {
       });
     }
     _scheduleNotificationNavigation();
+  }
+
+  void _cancelRnsSearch() {
+    _rnsProgress.value =
+        'Cancelling search and restoring the previous connection…';
+    _rnsConnector?.cancel();
   }
 
   Future<void> _initPlatformServices() async {
@@ -352,6 +366,10 @@ class _HuginnAppState extends State<HuginnApp> {
                               Text(value, textAlign: TextAlign.center),
                         ),
                       ),
+                      TextButton(
+                        onPressed: _cancelRnsSearch,
+                        child: const Text('Cancel search'),
+                      ),
                     ],
                   ),
                 ),
@@ -363,6 +381,7 @@ class _HuginnAppState extends State<HuginnApp> {
               initialError: _error,
               onConnect: _connectRns,
               progress: _rnsProgress,
+              onCancel: _cancelRnsSearch,
             )
           : _error != null
           ? Scaffold(
@@ -2738,14 +2757,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final initial = await store.load();
     if (!mounted) return;
     final progress = ValueNotifier<String>('Connecting to Reticulum…');
+    RnsConnector? connector;
     try {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (routeContext) => RnsSetupScreen(
             initial: initial,
             progress: progress,
+            onCancel: () {
+              progress.value =
+                  'Cancelling search and restoring the previous connection…';
+              connector?.cancel();
+            },
             onConnect: (settings) async {
-              await RnsConnector.forService(widget.service, store).connect(
+              connector = RnsConnector.forService(widget.service, store);
+              await connector!.connect(
                 settings,
                 onStatus: (value) {
                   if (routeContext.mounted) progress.value = value;

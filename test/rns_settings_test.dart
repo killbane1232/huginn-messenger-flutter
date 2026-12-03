@@ -5,10 +5,41 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/src/models/config.dart';
 import 'package:huginn_messenger/src/models/rns_settings.dart';
 import 'package:huginn_messenger/src/services/rns_settings_store.dart';
+import 'package:huginn_messenger/src/services/rns_search_cancellation.dart';
 import 'package:huginn_messenger/src/widgets/rns_setup_screen.dart';
 
 const destination = 'rns://0123456789abcdef0123456789abcdef';
 void main() {
+  testWidgets('cancel search returns to editable connection settings', (
+    tester,
+  ) async {
+    final pending = Completer<void>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RnsSetupScreen(
+          initial: const RnsSettings(
+            destination: destination,
+            mode: RnsInterfaceMode.publicNode,
+          ),
+          onConnect: (_) => pending.future,
+          onCancel: () => pending.completeError(const RnsSearchCancelled()),
+        ),
+      ),
+    );
+    await tapConnect(tester);
+    await tester.pump();
+    await tester.drag(find.byType(ListView), const Offset(0, -300));
+    await tester.pump();
+    await tester.tap(find.text('Cancel search'));
+    await tester.pumpAndSettle();
+    expect(find.text('Connection search cancelled.'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Connect'))
+          .onPressed,
+      isNotNull,
+    );
+  });
   testWidgets(
     'automatic Internet setup hides IP and shows selection progress',
     (tester) async {

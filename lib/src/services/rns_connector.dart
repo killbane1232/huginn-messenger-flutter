@@ -17,6 +17,7 @@ class RnsConnector {
     required this.activate,
     required this.stop,
     this.restoreFallback,
+    this.runExclusive,
     RnsSearchCancellation? cancellation,
   }) : cancellation = cancellation ?? RnsSearchCancellation();
   final RnsSettingsStore store;
@@ -24,6 +25,8 @@ class RnsConnector {
   final Future<bool> Function(RnsSettings settings, bool verify) activate;
   final Future<void> Function() stop;
   final Future<void> Function()? restoreFallback;
+  final Future<RnsSettings> Function(Future<RnsSettings> Function())?
+  runExclusive;
   final RnsSearchCancellation cancellation;
 
   void cancel() => cancellation.cancel();
@@ -43,6 +46,7 @@ class RnsConnector {
       directory: directory ?? RnsNodeDirectory(cacheDirectory: store.directory),
       cancellation: control,
       stop: service.stopCore,
+      runExclusive: service.runConnectionChange,
       restoreFallback: previousHttp == null
           ? null
           : () async {
@@ -127,6 +131,16 @@ class RnsConnector {
   }
 
   Future<RnsSettings> connect(
+    RnsSettings settings, {
+    required void Function(String) onStatus,
+  }) {
+    final run = runExclusive;
+    return run == null
+        ? _connect(settings, onStatus: onStatus)
+        : run(() => _connect(settings, onStatus: onStatus));
+  }
+
+  Future<RnsSettings> _connect(
     RnsSettings settings, {
     required void Function(String) onStatus,
   }) async {

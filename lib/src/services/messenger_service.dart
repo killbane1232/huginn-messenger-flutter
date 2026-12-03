@@ -41,6 +41,8 @@ class MessengerService {
   MuninnConnectionState _muninnConnectionState =
       MuninnConnectionState.disconnected;
   Timer? _pollTimer;
+  Future<void> _connectionChanges = Future<void>.value();
+  int _pendingConnectionChanges = 0;
   final _eventCtrl = StreamController<AppEvent>.broadcast();
   final _peersCtrl = StreamController<List<Peer>>.broadcast();
   AppConfig _config = AppConfig();
@@ -305,6 +307,41 @@ class MessengerService {
     _setMuninnConnectionState(MuninnConnectionState.disconnected);
   }
 
+  /// Serialize complete connection attempts, including config writes and rollback.
+  Future<T> runConnectionChange<T>(Future<T> Function() action) {
+    _pendingConnectionChanges++;
+    final result = _connectionChanges.then((_) => action());
+    _connectionChanges = result.then<void>(
+      (_) => _pendingConnectionChanges--,
+      onError: (Object error, StackTrace stack) {
+        _pendingConnectionChanges--;
+      },
+    );
+    return result;
+  }
+
+  Future<bool> recoverRnsConnection() {
+    // A settings search owns the core until it either commits or rolls back.
+    if (_pendingConnectionChanges > 0 || !_config.isRns || _dbPath == null) {
+      return Future.value(false);
+    }
+    return runConnectionChange(() async {
+      final saved = config;
+      final auto = _useAutoInterface;
+      await stopCore();
+      return init(
+        username: saved.username,
+        muninnAddr: saved.muninnAddr,
+        muninnServers: saved.muninnServers,
+        muninnIce: saved.muninnIce,
+        chunkTtl: saved.chunkTtl,
+        dbPath: _dbPath,
+        rnsConfig: saved.rnsConfig,
+        useAutoInterface: auto,
+      );
+    });
+  }
+
   /// Keep the full native config, including peer ID, when trying another transport.
   String snapshotConnection() => bridge.messengerGetConfig(_handle);
 
@@ -333,7 +370,10 @@ class MessengerService {
     return init(dbPath: path, useAutoInterface: false);
   }
 
-  Future<bool> saveRnsConfig(AppConfig updated) async {
+  Future<bool> saveRnsConfig(AppConfig updated) =>
+      runConnectionChange(() => _saveRnsConfig(updated));
+
+  Future<bool> _saveRnsConfig(AppConfig updated) async {
     if (!isReady ||
         !updated.isRns ||
         updated.rnsConfig.isEmpty ||

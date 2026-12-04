@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -1496,7 +1497,7 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-enum _MessageAction { reply, forward, createSticker, delete, retry }
+enum _MessageAction { reply, forward, copy, createSticker, delete, retry }
 
 class _ForwardTarget {
   final String id;
@@ -1800,6 +1801,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _showMessageMenu(ChatMessage message, Offset position) async {
+    final body = FormattedMessageText.parse(message.text).body;
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
     final action = await showMenu<_MessageAction>(
       context: context,
@@ -1808,6 +1810,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         Offset.zero & overlay.size,
       ),
       items: [
+        if (body.trim().isNotEmpty)
+          const PopupMenuItem(
+            value: _MessageAction.copy,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.copy_outlined),
+              title: Text('Скопировать текст'),
+            ),
+          ),
         if (message.sendFailed) ...[
           const PopupMenuItem(
             value: _MessageAction.delete,
@@ -1842,7 +1853,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               title: Text('Forward'),
             ),
           ),
-          if (FormattedMessageText.parse(message.text).body.trim().isNotEmpty)
+          if (body.trim().isNotEmpty)
             const PopupMenuItem(
               value: _MessageAction.createSticker,
               child: ListTile(
@@ -1860,6 +1871,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         _startReply(message);
       case _MessageAction.forward:
         await _forwardMessage(message);
+      case _MessageAction.copy:
+        try {
+          await Clipboard.setData(ClipboardData(text: body));
+          if (!mounted) return;
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('Текст скопирован')));
+        } catch (_) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Не удалось скопировать текст')),
+          );
+        }
       case _MessageAction.createSticker:
         await _createStickerFromMessage(message);
       case _MessageAction.delete:
@@ -2478,6 +2502,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     ColorScheme colorScheme,
   ) {
     Widget child = _messageBubble(message, own, theme, colorScheme);
+    if (message.isGroupInvitation) return child;
     final platform = theme.platform;
 
     if (message.sendFailed) {

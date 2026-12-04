@@ -11,6 +11,11 @@ class ChatMessage {
 
   bool get sendFailed => sendError.isNotEmpty;
 
+  // The core exposes invitations as either the payload or its display text.
+  bool get isGroupInvitation =>
+      text.startsWith('__group_invite__:') ||
+      text.startsWith('You were invited to group chat: ');
+
   ChatMessage({
     required this.from,
     this.chatId = '',

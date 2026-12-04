@@ -182,7 +182,7 @@ void main() {
     await showChat(tester, TargetPlatform.android);
     final input = find.widgetWithText(TextField, 'Type a message...');
     await tester.enterText(input, 'Keep my text');
-    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.tap(find.widgetWithIcon(FilledButton, Icons.send));
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(input).controller!.text, isEmpty);
     expect(find.text('Keep my text'), findsOneWidget);

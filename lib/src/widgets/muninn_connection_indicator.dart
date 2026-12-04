@@ -17,20 +17,21 @@ class MuninnConnectionIndicator extends StatelessWidget
     stream: service.events,
     builder: (context, _) {
       final theme = Theme.of(context);
+      final t = service.appearanceSettings.text;
       final dark = theme.brightness == Brightness.dark;
       final (label, icon, color) = switch (service.muninnConnectionState) {
         MuninnConnectionState.connecting => (
-          'Connecting to Muninn…',
+          t('Connecting to Muninn…', 'Подключение к Muninn…'),
           Icons.sync,
           dark ? Colors.amber.shade300 : Colors.orange.shade900,
         ),
         MuninnConnectionState.connected => (
-          'Connected to Muninn',
+          t('Connected to Muninn', 'Подключено к Muninn'),
           Icons.cloud_done_outlined,
           dark ? Colors.green.shade300 : Colors.green.shade800,
         ),
         MuninnConnectionState.disconnected => (
-          'Muninn: not connected',
+          t('Muninn: not connected', 'Muninn: нет соединения'),
           Icons.cloud_off_outlined,
           theme.colorScheme.error,
         ),

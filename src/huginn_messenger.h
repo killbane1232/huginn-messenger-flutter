@@ -37,3 +37,7 @@ FFI_PLUGIN_EXPORT char* messenger_get_event(long handle, int timeout_ms);
 
 // Memory management
 FFI_PLUGIN_EXPORT void messenger_free_string(char* s);
+
+FFI_PLUGIN_EXPORT char* messenger_get_personal_file_storage(long handle);
+FFI_PLUGIN_EXPORT char* messenger_clear_personal_file_chunks(long handle, const char* selection_json);
+FFI_PLUGIN_EXPORT char* messenger_delete_personal_downloads(long handle, const char* selection_json);

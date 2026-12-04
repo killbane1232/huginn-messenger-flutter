@@ -33,6 +33,8 @@ void main() {
       MaterialApp(home: SettingsScreen(service: service)),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('settings-connection')));
+    await tester.pumpAndSettle();
   }
 
   Finder getServerInput() =>
@@ -57,8 +59,6 @@ void main() {
       await showSettings(tester);
       expect(find.text('TURN / STUN'), findsNothing);
       expect(find.text('Active server'), findsOneWidget);
-      await tester.enterText(find.widgetWithText(TextField, 'Username'), 'bob');
-      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Remove server').first);
       await tester.pumpAndSettle();
       await tester.ensureVisible(getServerInput());
@@ -72,7 +72,7 @@ void main() {
         'https://second.example',
         'https://third.example',
       ]);
-      expect(service.value.username, 'bob');
+      expect(service.value.username, 'alice');
       expect(service.value.chunkTtl, '1m');
       expect(service.saves, 1);
     },

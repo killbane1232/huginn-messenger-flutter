@@ -385,3 +385,38 @@ Future<int> messengerCreateAsync(
 
 Future<void> messengerDestroyAsync(int handle) =>
     Isolate.run(() => messengerDestroy(handle));
+
+final _getPersonalFileStorage = _lib.lookupFunction<_StrFnNative, _StrFnDart>(
+  'messenger_get_personal_file_storage',
+);
+final _clearPersonalFileChunks = _lib
+    .lookupFunction<_TwoStrNative, _TwoStrDart>(
+      'messenger_clear_personal_file_chunks',
+    );
+final _deletePersonalDownloads = _lib
+    .lookupFunction<_TwoStrNative, _TwoStrDart>(
+      'messenger_delete_personal_downloads',
+    );
+
+Future<String> messengerGetPersonalFileStorage(int handle) =>
+    Isolate.run(() => _readAndFree(_getPersonalFileStorage(handle)));
+
+Future<String> messengerClearPersonalFileChunks(int handle, String selection) =>
+    Isolate.run(() {
+      final ids = selection.toNativeUtf8();
+      try {
+        return _readAndFree(_clearPersonalFileChunks(handle, ids));
+      } finally {
+        calloc.free(ids);
+      }
+    });
+
+Future<String> messengerDeletePersonalDownloads(int handle, String selection) =>
+    Isolate.run(() {
+      final ids = selection.toNativeUtf8();
+      try {
+        return _readAndFree(_deletePersonalDownloads(handle, ids));
+      } finally {
+        calloc.free(ids);
+      }
+    });

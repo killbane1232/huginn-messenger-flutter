@@ -11,6 +11,7 @@ import '../models/muninn_ice_config.dart';
 import '../models/app_event.dart';
 import '../models/group_chat.dart';
 import '../models/file_download.dart';
+import '../models/file_storage.dart';
 import '../ffi/messenger_bridge.dart' as bridge;
 import 'event_poller.dart';
 import 'frontend_cache.dart';
@@ -19,6 +20,7 @@ import 'frontend_database.dart';
 import 'sticker_library.dart';
 import 'rns_multicast.dart';
 import 'message_input_settings.dart';
+import 'appearance_settings.dart';
 
 const _uuid = Uuid();
 
@@ -32,6 +34,9 @@ class MessengerService {
        _providedStickers = stickers;
 
   final FrontendDatabase frontendDatabase;
+  late final AppearanceSettings appearanceSettings = AppearanceSettings(
+    frontendDatabase,
+  );
   late final MessageInputSettings messageInputSettings = MessageInputSettings(
     frontendDatabase,
   );
@@ -224,6 +229,7 @@ class MessengerService {
     try {
       await frontendDatabase.initialize();
       await messageInputSettings.load();
+      await appearanceSettings.load();
     } catch (_) {
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       return false;
@@ -424,6 +430,7 @@ class MessengerService {
     stickers.dispose();
     chatFolders.dispose();
     messageInputSettings.dispose();
+    appearanceSettings.dispose();
     _cache.dispose();
     _pollTimer?.cancel();
     if (_handle > 0) {
@@ -682,6 +689,54 @@ class MessengerService {
             as Map<String, dynamic>;
     if (data['status'] != 'ok') {
       throw StateError('Failed to cancel download');
+    }
+  }
+
+  Future<List<StoredFile>> getPersonalFileStorage() async {
+    if (!isReady) throw StateError('Messenger is not ready');
+    final data = jsonDecode(
+      await bridge.messengerGetPersonalFileStorage(_handle),
+    );
+    if (data is! List) throw StateError('Could not load storage');
+    return data
+        .map((item) => StoredFile.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<void> clearPersonalFileChunks(List<String> fileIds) async {
+    if (!isReady) throw StateError('Messenger is not ready');
+    final data =
+        jsonDecode(
+              await bridge.messengerClearPersonalFileChunks(
+                _handle,
+                jsonEncode(fileIds),
+              ),
+            )
+            as Map<String, dynamic>;
+    if (data['status'] != 'ok') {
+      throw StateError('Could not clear selected chunks');
+    }
+  }
+
+  Future<void> deletePersonalDownloads(List<String> fileIds) async {
+    if (!isReady) throw StateError('Messenger is not ready');
+    try {
+      final data =
+          jsonDecode(
+                await bridge.messengerDeletePersonalDownloads(
+                  _handle,
+                  jsonEncode(fileIds),
+                ),
+              )
+              as Map<String, dynamic>;
+      if (data['status'] != 'ok') {
+        throw StateError('Could not delete selected downloads');
+      }
+    } finally {
+      // Also reconcile partial failures, without losing original sent files.
+      _filePaths.removeWhere((_, path) => !File(path).existsSync());
+      _cache.save();
+      await _cache.flush();
     }
   }
 

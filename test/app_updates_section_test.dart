@@ -88,6 +88,8 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: SettingsScreen(service: messenger)),
     );
+    await tester.tap(find.byKey(const ValueKey('settings-general')));
+    await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
       find.byType(AppUpdatesSection),
       300,

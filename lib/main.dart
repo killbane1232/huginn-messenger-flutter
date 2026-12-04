@@ -26,6 +26,8 @@ import 'src/widgets/message_input_settings_tile.dart';
 import 'src/models/chat_folder.dart';
 import 'src/widgets/chat_folder_navigation.dart';
 import 'src/widgets/chat_folders_screen.dart';
+import 'src/widgets/appearance_settings_panel.dart';
+import 'src/widgets/storage_settings_panel.dart';
 
 void main() {
   runApp(const HuginnApp());
@@ -245,6 +247,7 @@ class _HuginnAppState extends State<HuginnApp> {
 
   Future<void> _init() async {
     try {
+      await _service.appearanceSettings.load();
       final store = await RnsSettingsStore.open();
       _rnsSettings = await store.load();
       if (_rnsSettings == null) {
@@ -366,85 +369,83 @@ class _HuginnAppState extends State<HuginnApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: _navigatorKey,
-      scaffoldMessengerKey: _scaffoldMessengerKey,
-      title: 'Huginn Messenger',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: Colors.indigo,
-        useMaterial3: true,
-        brightness: Brightness.light,
-      ),
-      darkTheme: ThemeData(
-        colorSchemeSeed: Colors.indigo,
-        useMaterial3: true,
-        brightness: Brightness.dark,
-      ),
-      themeMode: ThemeMode.system,
-      home: _loading
-          ? Scaffold(
-              body: SafeArea(
-                child: Center(
+    return ListenableBuilder(
+      listenable: _service.appearanceSettings,
+      builder: (context, _) => MaterialApp(
+        navigatorKey: _navigatorKey,
+        scaffoldMessengerKey: _scaffoldMessengerKey,
+        title: 'Huginn Messenger',
+        debugShowCheckedModeBanner: false,
+        theme: _service.appearanceSettings.theme(Brightness.light),
+        darkTheme: _service.appearanceSettings.theme(Brightness.dark),
+        themeMode: _service.appearanceSettings.themeMode,
+        home: _loading
+            ? Scaffold(
+                body: SafeArea(
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const CircularProgressIndicator(),
+                        const SizedBox(height: 16),
+                        MuninnConnectionIndicator(service: _service),
+                        if (_rnsSettings != null) ...[
+                          const SizedBox(height: 12),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 24),
+                            child: ValueListenableBuilder<String>(
+                              valueListenable: _rnsProgress,
+                              builder: (_, value, _) =>
+                                  Text(value, textAlign: TextAlign.center),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _cancelRnsSearch,
+                            child: const Text('Cancel search'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              )
+            : _needsNetwork
+            ? RnsSetupScreen(
+                initial: _rnsSettings,
+                initialError: _error,
+                onConnect: _connectRns,
+                progress: _rnsProgress,
+                onCancel: _cancelRnsSearch,
+              )
+            : _error != null
+            ? Scaffold(
+                appBar: AppBar(title: const Text('Huginn')),
+                body: Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const CircularProgressIndicator(),
+                      Text('Error: $_error'),
                       const SizedBox(height: 16),
-                      MuninnConnectionIndicator(service: _service),
-                      if (_rnsSettings != null) ...[
-                        const SizedBox(height: 12),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 24),
-                          child: ValueListenableBuilder<String>(
-                            valueListenable: _rnsProgress,
-                            builder: (_, value, _) =>
-                                Text(value, textAlign: TextAlign.center),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _cancelRnsSearch,
-                          child: const Text('Cancel search'),
-                        ),
-                      ],
+                      FilledButton(
+                        onPressed: _init,
+                        child: const Text('Retry'),
+                      ),
                     ],
                   ),
                 ),
-              ),
-            )
-          : _needsNetwork
-          ? RnsSetupScreen(
-              initial: _rnsSettings,
-              initialError: _error,
-              onConnect: _connectRns,
-              progress: _rnsProgress,
-              onCancel: _cancelRnsSearch,
-            )
-          : _error != null
-          ? Scaffold(
-              appBar: AppBar(title: const Text('Huginn')),
-              body: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('Error: $_error'),
-                    const SizedBox(height: 16),
-                    FilledButton(onPressed: _init, child: const Text('Retry')),
-                  ],
-                ),
-              ),
-            )
-          : _needsLogin
-          ? FirstLoginScreen(
-              service: _service,
-              onComplete: () {
-                if (mounted) {
-                  setState(() => _needsLogin = false);
-                  _scheduleNotificationNavigation();
-                }
-              },
-            )
-          : HomeScreen(service: _service),
+              )
+            : _needsLogin
+            ? FirstLoginScreen(
+                service: _service,
+                onComplete: () {
+                  if (mounted) {
+                    setState(() => _needsLogin = false);
+                    _scheduleNotificationNavigation();
+                  }
+                },
+              )
+            : HomeScreen(service: _service),
+      ),
     );
   }
 }
@@ -2748,6 +2749,18 @@ class _AttachedFile {
   _AttachedFile({required this.path, required this.name});
 }
 
+enum _SettingsSection {
+  profile,
+  connection,
+  general,
+  notifications,
+  storage,
+  appearance,
+  language,
+  stickers,
+  folders,
+}
+
 class SettingsScreen extends StatefulWidget {
   final MessengerService service;
   const SettingsScreen({super.key, required this.service});
@@ -2765,6 +2778,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _serverError;
   String _ttl = '1w';
   bool _saving = false;
+  _SettingsSection? _section;
+  String _t(String en, String ru) =>
+      widget.service.appearanceSettings.text(en, ru);
 
   @override
   void initState() {
@@ -2982,31 +2998,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() {
         final current = widget.service.config;
         _servers = current.allMuninnServers;
+        _iceProfiles = Map.of(current.muninnIce);
         _activeServer = current.muninnAddr;
       });
     }
   }
 
   Future<void> _save() async {
-    if (_serverCtrl.text.trim().isNotEmpty && !_addServer()) return;
-    if (_servers.isEmpty) {
+    final connection = _section == _SettingsSection.connection;
+    if (connection && _serverCtrl.text.trim().isNotEmpty && !_addServer()) {
+      return;
+    }
+    if (connection && _servers.isEmpty) {
       setState(() => _serverError = 'Add at least one Muninn server');
       return;
     }
     final current = widget.service.config;
     final updated = AppConfig(
-      username: _uCtrl.text.trim(),
+      username: _section == _SettingsSection.profile
+          ? _uCtrl.text.trim()
+          : current.username,
       muninnAddr: current.muninnAddr,
-      chunkTtl: _ttl,
+      chunkTtl: _section == _SettingsSection.storage ? _ttl : current.chunkTtl,
       dbPath: current.dbPath,
       rnsConfig: current.rnsConfig,
-      muninnIce: _iceProfiles,
-    )..setMuninnServers(_servers);
+      muninnServers: current.muninnServers,
+      muninnIce: connection ? _iceProfiles : current.muninnIce,
+    );
+    if (connection) updated.setMuninnServers(_servers);
     setState(() => _saving = true);
-    final ok = updated.isRns
-        ? await widget.service.saveRnsConfig(updated)
-        : widget.service.saveConfig(updated);
-    if (mounted) {
+    try {
+      final ok = updated.isRns
+          ? await widget.service.saveRnsConfig(updated)
+          : widget.service.saveConfig(updated);
+      if (!mounted) return;
       if (ok) {
         final saved = widget.service.config;
         setState(() {
@@ -3015,204 +3040,432 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _activeServer = saved.muninnAddr;
         });
       }
-      setState(() => _saving = false);
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(ok ? 'Saved' : 'Failed')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? _t('Saved', 'Сохранено')
+                : _t('Failed to save', 'Не удалось сохранить'),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_t('Failed to save', 'Не удалось сохранить'))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+  String _sectionTitle(_SettingsSection section) => switch (section) {
+    _SettingsSection.profile => _t('My Profile', 'Мой профиль'),
+    _SettingsSection.connection => _t('Connection', 'Соединение'),
+    _SettingsSection.general => _t('General', 'Общие настройки'),
+    _SettingsSection.notifications => _t(
+      'Notifications and Sounds',
+      'Уведомления и звуки',
+    ),
+    _SettingsSection.storage => _t('Data and Storage', 'Данные и память'),
+    _SettingsSection.appearance => _t('Appearance', 'Оформление'),
+    _SettingsSection.language => _t('Language', 'Язык'),
+    _SettingsSection.stickers => _t('Stickers and Emoji', 'Стикеры и эмодзи'),
+    _SettingsSection.folders => _t('Chat Folders', 'Папки чатов'),
+  };
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Settings'),
-        bottom: MuninnConnectionIndicator(service: widget.service),
-      ),
-      body: SafeArea(
-        top: false,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            ListTile(
-              leading: const Icon(Icons.folder_copy_outlined),
-              title: const Text('Chat folders'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => ChatFoldersScreen(service: widget.service),
-                ),
-              ),
+  static const _icons = [
+    Icons.person,
+    Icons.lan_outlined,
+    Icons.settings_outlined,
+    Icons.notifications_outlined,
+    Icons.storage_outlined,
+    Icons.brush_outlined,
+    Icons.language,
+    Icons.emoji_emotions_outlined,
+    Icons.folder_outlined,
+  ];
+  static const _colors = [
+    Color(0xfff44270),
+    Color(0xff41bd62),
+    Color(0xff3598ee),
+    Color(0xfff2544b),
+    Color(0xff42bd64),
+    Color(0xff36a8cb),
+    Color(0xffba70d5),
+    Color(0xfff5a000),
+    Color(0xffbd73d8),
+  ];
+
+  Widget _menu(bool wide) => ListView(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+    children: [
+      for (final section in _SettingsSection.values)
+        Padding(
+          padding: EdgeInsets.only(
+            bottom: section == _SettingsSection.profile ? 22 : 4,
+          ),
+          child: ListTile(
+            key: ValueKey('settings-${section.name}'),
+            enabled: !_saving,
+            selected: wide && (_section ?? _SettingsSection.general) == section,
+            selectedColor: Theme.of(context).colorScheme.onPrimary,
+            selectedTileColor: Theme.of(context).colorScheme.primary,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(26),
             ),
-            const SizedBox(height: 16),
-            _sectionHeader('Account', Icons.person, colorScheme),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _uCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Username',
-                border: OutlineInputBorder(),
+            leading: Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: widget.service.appearanceSettings.colorfulMenu
+                    ? _colors[section.index]
+                    : widget.service.appearanceSettings.accent,
+                borderRadius: BorderRadius.circular(8),
               ),
+              child: Icon(_icons[section.index], color: Colors.white, size: 21),
             ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              initialValue: _ttl,
-              decoration: const InputDecoration(
-                labelText: 'Chunk TTL',
-                border: OutlineInputBorder(),
-              ),
-              items: const [
-                DropdownMenuItem(value: '1d', child: Text('1 day')),
-                DropdownMenuItem(value: '1w', child: Text('1 week')),
-                DropdownMenuItem(value: '1m', child: Text('1 month')),
-              ],
-              onChanged: (v) => setState(() => _ttl = v!),
-            ),
-            const SizedBox(height: 24),
-            if (!widget.service.config.isRns) ...[
-              _sectionHeader('Muninn servers', Icons.dns_outlined, colorScheme),
-              const SizedBox(height: 8),
-              const Text(
-                'Huginn selects the fastest available server at startup and when '
-                'reconnecting. Save to apply changes.',
-              ),
-              const SizedBox(height: 8),
-              for (final server in _servers)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    server == _activeServer
-                        ? Icons.check_circle_outline
-                        : Icons.dns_outlined,
-                  ),
-                  title: Text(server),
-                  onTap: () => _editServer(server),
-                  subtitle: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (server == _activeServer) const Text('Active server'),
-                      Text(
-                        'STUN: ${_iceProfiles[server]?.stunUrls.length ?? 0} · '
-                        'TURN: ${_iceProfiles[server]?.turnUrls.length ?? 0}',
-                      ),
-                    ],
-                  ),
-                  trailing: Row(
+            title: Text(_sectionTitle(section)),
+            trailing: section == _SettingsSection.language
+                ? Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      IconButton(
-                        tooltip: 'Edit server',
-                        icon: const Icon(Icons.tune),
-                        onPressed: () => _editServer(server),
+                      Text(
+                        widget.service.appearanceSettings.language == 'ru'
+                            ? 'Русский'
+                            : 'English',
+                        style: const TextStyle(fontSize: 12),
                       ),
-                      IconButton(
-                        tooltip: 'Remove server',
-                        icon: const Icon(Icons.delete_outline),
-                        onPressed: () => setState(() {
-                          _servers.remove(server);
-                          _iceProfiles.remove(server);
-                          _serverError = null;
-                        }),
-                      ),
+                      const Icon(Icons.chevron_right, size: 18),
                     ],
-                  ),
-                ),
+                  )
+                : const Icon(Icons.chevron_right, size: 18),
+            onTap: () => setState(() => _section = section),
+          ),
+        ),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.service.appearanceSettings,
+    builder: (context, _) => LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 820;
+        final section = _section ?? (wide ? _SettingsSection.general : null);
+        return PopScope(
+          canPop: wide || _section == null,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && !_saving) setState(() => _section = null);
+          },
+          child: Scaffold(
+            appBar: AppBar(
+              leading: !wide && _section != null
+                  ? BackButton(
+                      onPressed: _saving
+                          ? null
+                          : () => setState(() => _section = null),
+                    )
+                  : null,
+              title: Text(
+                !wide && section != null
+                    ? _sectionTitle(section)
+                    : _t('Settings', 'Настройки'),
+              ),
+              bottom: MuninnConnectionIndicator(service: widget.service),
+            ),
+            body: SafeArea(
+              top: false,
+              child: wide
+                  ? Row(
+                      children: [
+                        SizedBox(width: 310, child: _menu(true)),
+                        const VerticalDivider(width: 1),
+                        Expanded(
+                          child: _sectionBody(section!, showTitle: true),
+                        ),
+                      ],
+                    )
+                  : section == null
+                  ? _menu(false)
+                  : _sectionBody(section),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+
+  Widget _sectionBody(_SettingsSection section, {bool showTitle = false}) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: ListView(
+          key: ValueKey('section-${section.name}'),
+          padding: const EdgeInsets.all(24),
+          children: [
+            if (showTitle) ...[
+              Text(
+                _sectionTitle(section),
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
+              const SizedBox(height: 24),
+            ],
+            if (section == _SettingsSection.profile) ...[
+              _sectionHeader('Account', Icons.person, colorScheme),
+              const SizedBox(height: 8),
               TextField(
-                controller: _serverCtrl,
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                decoration: InputDecoration(
-                  labelText: 'New Muninn server',
-                  hintText: 'https://muninn.example.org',
-                  errorText: _serverError,
-                  errorMaxLines: 3,
-                  border: const OutlineInputBorder(),
+                controller: _uCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Username',
+                  border: OutlineInputBorder(),
                 ),
-                onSubmitted: (_) => _addServer(),
+              ),
+              const SizedBox(height: 24),
+              _sectionHeader('Relogin', Icons.key, colorScheme),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _generateReloginKey,
+                      icon: const Icon(Icons.key, size: 18),
+                      label: const Text('Generate key'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _applyReloginKey,
+                      icon: const Icon(Icons.vpn_key, size: 18),
+                      label: const Text('Apply key'),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: _addServer,
-                icon: const Icon(Icons.add),
-                label: const Text('Add server'),
-              ),
-              const SizedBox(height: 24),
-            ],
-            ...[
-              _sectionHeader('Reticulum', Icons.hub_outlined, colorScheme),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('RNS network'),
-                subtitle: Text(
-                  widget.service.config.isRns
-                      ? _activeServer
-                      : 'Connect through Reticulum',
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _scanReloginKey,
+                  icon: const Icon(Icons.qr_code_scanner, size: 18),
+                  label: const Text('Scan relogin QR code'),
                 ),
-                trailing: const Icon(Icons.settings_ethernet),
-                onTap: _saving ? null : _editRnsNetwork,
               ),
               const SizedBox(height: 24),
+              FilledButton.icon(
+                onPressed: _saving ? null : _save,
+                icon: const Icon(Icons.save_outlined),
+                label: Text(
+                  _saving
+                      ? _t('Saving…', 'Сохранение…')
+                      : _t('Save', 'Сохранить'),
+                ),
+              ),
             ],
-            if (Platform.isMacOS) ...[
+            if (section == _SettingsSection.connection) ...[
+              if (!widget.service.config.isRns) ...[
+                _sectionHeader(
+                  'Muninn servers',
+                  Icons.dns_outlined,
+                  colorScheme,
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Huginn selects the fastest available server at startup and when '
+                  'reconnecting. Save to apply changes.',
+                ),
+                const SizedBox(height: 8),
+                for (final server in _servers)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      server == _activeServer
+                          ? Icons.check_circle_outline
+                          : Icons.dns_outlined,
+                    ),
+                    title: Text(server),
+                    onTap: () => _editServer(server),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (server == _activeServer)
+                          const Text('Active server'),
+                        Text(
+                          'STUN: ${_iceProfiles[server]?.stunUrls.length ?? 0} · '
+                          'TURN: ${_iceProfiles[server]?.turnUrls.length ?? 0}',
+                        ),
+                      ],
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Edit server',
+                          icon: const Icon(Icons.tune),
+                          onPressed: () => _editServer(server),
+                        ),
+                        IconButton(
+                          tooltip: 'Remove server',
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () => setState(() {
+                            _servers.remove(server);
+                            _iceProfiles.remove(server);
+                            _serverError = null;
+                          }),
+                        ),
+                      ],
+                    ),
+                  ),
+                TextField(
+                  controller: _serverCtrl,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  decoration: InputDecoration(
+                    labelText: 'New Muninn server',
+                    hintText: 'https://muninn.example.org',
+                    errorText: _serverError,
+                    errorMaxLines: 3,
+                    border: const OutlineInputBorder(),
+                  ),
+                  onSubmitted: (_) => _addServer(),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: _addServer,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add server'),
+                ),
+                const SizedBox(height: 24),
+              ],
+              ...[
+                _sectionHeader('Reticulum', Icons.hub_outlined, colorScheme),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('RNS network'),
+                  subtitle: Text(
+                    widget.service.config.isRns
+                        ? _activeServer
+                        : 'Connect through Reticulum',
+                  ),
+                  trailing: const Icon(Icons.settings_ethernet),
+                  onTap: _saving ? null : _editRnsNetwork,
+                ),
+                const SizedBox(height: 24),
+              ],
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                onPressed: _saving ? null : _save,
+                icon: const Icon(Icons.save_outlined),
+                label: Text(
+                  _saving
+                      ? _t('Saving…', 'Сохранение…')
+                      : _t('Save', 'Сохранить'),
+                ),
+              ),
+            ],
+            if (section == _SettingsSection.general) ...[
+              MessageInputSettingsTile(
+                settings: widget.service.messageInputSettings,
+              ),
+              const SizedBox(height: 24),
+              const AppUpdatesSection(),
+            ],
+            if (section == _SettingsSection.notifications) ...[
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.notifications_outlined),
-                title: const Text('Notification settings'),
-                subtitle: const Text(
-                  'Manage alerts and sounds in System Settings',
+                title: Text(
+                  _t('Notification settings', 'Настройки уведомлений'),
+                ),
+                subtitle: Text(
+                  _t(
+                    'Manage alerts and sounds in system settings',
+                    'Управление уведомлениями и звуками в настройках системы',
+                  ),
                 ),
                 trailing: const Icon(Icons.open_in_new),
-                onTap: PlatformService.openNotificationSettings,
+                onTap: Platform.isMacOS || Platform.isAndroid
+                    ? PlatformService.openNotificationSettings
+                    : null,
+              ),
+            ],
+            if (section == _SettingsSection.storage) ...[
+              StorageSettingsPanel(service: widget.service),
+              const SizedBox(height: 24),
+              DropdownButtonFormField<String>(
+                initialValue: _ttl,
+                decoration: const InputDecoration(
+                  labelText: 'Chunk TTL',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(value: '1d', child: Text('1 day')),
+                  DropdownMenuItem(value: '1w', child: Text('1 week')),
+                  DropdownMenuItem(value: '1m', child: Text('1 month')),
+                ],
+                onChanged: (v) => setState(() => _ttl = v!),
               ),
               const SizedBox(height: 24),
-            ],
-            _sectionHeader('Messages', Icons.chat_bubble_outline, colorScheme),
-            MessageInputSettingsTile(
-              settings: widget.service.messageInputSettings,
-            ),
-            const SizedBox(height: 24),
-            _sectionHeader('Relogin', Icons.key, colorScheme),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _generateReloginKey,
-                    icon: const Icon(Icons.key, size: 18),
-                    label: const Text('Generate key'),
-                  ),
+              FilledButton.icon(
+                onPressed: _saving ? null : _save,
+                icon: const Icon(Icons.save_outlined),
+                label: Text(
+                  _saving
+                      ? _t('Saving…', 'Сохранение…')
+                      : _t('Save', 'Сохранить'),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _applyReloginKey,
-                    icon: const Icon(Icons.vpn_key, size: 18),
-                    label: const Text('Apply key'),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: _scanReloginKey,
-                icon: const Icon(Icons.qr_code_scanner, size: 18),
-                label: const Text('Scan relogin QR code'),
               ),
-            ),
-            const SizedBox(height: 32),
-            const AppUpdatesSection(),
-            const SizedBox(height: 32),
-            FilledButton.icon(
-              onPressed: _saving ? null : _save,
-              icon: const Icon(Icons.save),
-              label: Text(_saving ? 'Connecting…' : 'Save'),
-            ),
+            ],
+            if (section == _SettingsSection.appearance)
+              AppearanceSettingsPanel(
+                settings: widget.service.appearanceSettings,
+              ),
+            if (section == _SettingsSection.language)
+              AppearanceSettingsPanel(
+                settings: widget.service.appearanceSettings,
+                languageOnly: true,
+              ),
+            if (section == _SettingsSection.stickers) ...[
+              Text(
+                _t(
+                  'Manage your sticker collection',
+                  'Управление коллекцией стикеров',
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                height: 440,
+                child: StickerPicker(
+                  library: widget.service.stickers,
+                  onSend: (text) {
+                    showStickerEditor(
+                      context: context,
+                      library: widget.service.stickers,
+                      initialText: text,
+                    );
+                    return false;
+                  },
+                ),
+              ),
+            ],
+            if (section == _SettingsSection.folders)
+              ListTile(
+                leading: const Icon(Icons.folder_copy_outlined),
+                title: Text(
+                  _t('Manage chat folders', 'Управление папками чатов'),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ChatFoldersScreen(service: widget.service),
+                  ),
+                ),
+              ),
           ],
         ),
       ),

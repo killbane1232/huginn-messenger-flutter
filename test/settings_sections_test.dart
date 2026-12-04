@@ -1,0 +1,138 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:huginn_messenger/huginn_messenger.dart';
+import 'package:huginn_messenger/main.dart';
+import 'package:huginn_messenger/src/services/frontend_database.dart';
+import 'package:huginn_messenger/src/services/appearance_settings.dart';
+
+class MemorySettingsDatabase extends FrontendDatabase {
+  final values = <String, Map<String, String>>{};
+  @override
+  Future<Map<String, String>> readCache(String scope) async =>
+      Map.of(values[scope] ?? {});
+  @override
+  Future<void> writeCache(String scope, Map<String, String> data) async =>
+      (values[scope] ??= {}).addAll(data);
+}
+
+class SettingsTestService extends MessengerService {
+  SettingsTestService() : super(frontendDatabase: MemorySettingsDatabase());
+  AppConfig value = AppConfig(
+    username: 'alice',
+    muninnAddr: 'https://first.example',
+    chunkTtl: '1m',
+  );
+  @override
+  AppConfig get config => value;
+  @override
+  bool saveConfig(AppConfig config) {
+    value = config;
+    return true;
+  }
+}
+
+void main() {
+  late SettingsTestService service;
+  setUp(() => service = SettingsTestService());
+  tearDown(() => service.dispose());
+
+  Future<void> show(WidgetTester tester, Size size) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await service.appearanceSettings.load();
+    await tester.pumpWidget(
+      ListenableBuilder(
+        listenable: service.appearanceSettings,
+        builder: (context, _) => MaterialApp(
+          theme: service.appearanceSettings.theme(Brightness.light),
+          darkTheme: service.appearanceSettings.theme(Brightness.dark),
+          themeMode: service.appearanceSettings.themeMode,
+          home: SettingsScreen(service: service),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> select(WidgetTester tester, String section) async {
+    final tile = find.byKey(ValueKey('settings-$section'));
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'phone shows categories, profile saves independently, back returns to menu',
+    (tester) async {
+      await show(tester, const Size(390, 844));
+      for (final section in [
+        'profile',
+        'connection',
+        'general',
+        'notifications',
+        'storage',
+        'appearance',
+        'language',
+        'stickers',
+        'folders',
+      ]) {
+        expect(find.byKey(ValueKey('settings-$section')), findsOneWidget);
+      }
+      for (final excluded in [
+        'Proxy',
+        'Privacy and Security',
+        'Active Sessions',
+      ]) {
+        expect(find.text(excluded), findsNothing);
+      }
+      await select(tester, 'profile');
+      await tester.enterText(find.widgetWithText(TextField, 'Username'), 'bob');
+      await tester.ensureVisible(find.text('Save'));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(service.value.username, 'bob');
+      expect(service.value.chunkTtl, '1m');
+      expect(service.value.muninnAddr, 'https://first.example');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await select(tester, 'storage');
+      expect(find.text('File chunks'), findsOneWidget);
+      expect(find.text('Downloaded files'), findsOneWidget);
+      expect(find.widgetWithText(TextField, 'Username'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('desktop changes live theme, menu color and selected language', (
+    tester,
+  ) async {
+    await show(tester, const Size(1120, 800));
+    await select(tester, 'appearance');
+    await tester.tap(find.byKey(const ValueKey('theme-dark')));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(
+        tester.element(find.byKey(const ValueKey('theme-dark'))),
+      ).brightness,
+      Brightness.dark,
+    );
+    await tester.tap(find.byKey(const ValueKey('accent-5')));
+    await tester.pumpAndSettle();
+    expect(service.appearanceSettings.accent, AppearanceSettings.accents.last);
+    await tester.tap(find.byType(SwitchListTile));
+    await tester.pumpAndSettle();
+    expect(service.appearanceSettings.colorfulMenu, isFalse);
+    await select(tester, 'language');
+    expect(find.text('Русский'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('language-ru')));
+    await tester.pumpAndSettle();
+    expect(find.text('Настройки'), findsOneWidget);
+    expect(find.text('Соединение'), findsOneWidget);
+    expect(service.appearanceSettings.language, 'ru');
+    await select(tester, 'appearance');
+    expect(find.text('Тёмная'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}

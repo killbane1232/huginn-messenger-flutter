@@ -344,6 +344,8 @@ void main() {
           home: SettingsScreen(service: service),
         ),
       );
+      await tester.tap(find.byKey(const ValueKey('settings-general')));
+      await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
         find.byType(MessageInputSettingsTile),
         200,

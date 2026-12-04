@@ -1580,6 +1580,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _send() {
+    _msgFocus.requestFocus();
+    // Keep the composer active after clearing a reply or attachment rebuilds
+    // the input area, including sends from Enter and the soft keyboard.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && (ModalRoute.isCurrentOf(context) ?? true)) {
+        _msgFocus.requestFocus();
+      }
+    });
     final t = _msgCtrl.text.trim();
     if (t.isEmpty && _attachedFiles.isEmpty) return;
 
@@ -2590,6 +2598,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   Widget _inputBar(ColorScheme colorScheme) {
     return Container(
+      key: const ValueKey('message-composer'),
       padding: const EdgeInsets.fromLTRB(12, 8, 8, 12),
       decoration: BoxDecoration(
         color: colorScheme.surface,
@@ -2712,16 +2721,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 ),
               ),
               const SizedBox(width: 4),
-              FilledButton(
-                onPressed: _send,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(46, 46),
-                  padding: const EdgeInsets.all(0),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(24),
+              TextFieldTapRegion(
+                child: FilledButton(
+                  onPressed: _send,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(46, 46),
+                    padding: const EdgeInsets.all(0),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(24),
+                    ),
                   ),
+                  child: const Icon(Icons.send, size: 20),
                 ),
-                child: const Icon(Icons.send, size: 20),
               ),
             ],
           ),

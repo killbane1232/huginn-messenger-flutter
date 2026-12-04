@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -26,7 +29,15 @@ class _Messenger extends MessengerService {
   _Messenger(_MemoryDatabase database) : super(frontendDatabase: database);
 
   final sent = <({String to, String text})>[];
+  final updates = StreamController<AppEvent>.broadcast();
+  final sentFiles = <String>[];
   bool acceptSend = true;
+
+  @override
+  String get currentUsername => 'me';
+
+  @override
+  Stream<AppEvent> get events => updates.stream;
 
   @override
   Future<List<ChatMessage>> getMessagesPaginated(
@@ -38,7 +49,32 @@ class _Messenger extends MessengerService {
   @override
   bool sendMessage(String to, String text, {int ttl = 0}) {
     sent.add((to: to, text: text));
+    if (acceptSend) {
+      updates.add(
+        MessageEvent(
+          ChatMessage(
+            from: 'me',
+            chatId: to,
+            msgId: 'message-${sent.length}',
+            text: text,
+            timestamp: DateTime(2026, 12, 4, 12, sent.length),
+          ),
+        ),
+      );
+    }
     return acceptSend;
+  }
+
+  @override
+  bool sendFile(String to, String text, String filePath, {int ttl = 0}) {
+    sentFiles.add(filePath);
+    return sendMessage(to, text, ttl: ttl);
+  }
+
+  @override
+  void dispose() {
+    updates.close();
+    super.dispose();
   }
 }
 
@@ -88,7 +124,7 @@ void main() {
       platform: numpad ? 'linux' : null,
     );
     if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-    await tester.pump();
+    await tester.pumpAndSettle();
   }
 
   for (final platform in [
@@ -114,8 +150,13 @@ void main() {
           sendOnEnter ? TextInputAction.send : TextInputAction.newline,
         );
 
+        await tester.tap(input);
+        await tester.pump();
         for (final numpad in [false, true]) {
-          await tester.enterText(input, 'firstsecond');
+          // Keep typing into the existing input connection: enterText would
+          // refocus the field and hide focus loss after the previous send.
+          tester.testTextInput.enterText('firstsecond');
+          await tester.pump();
           field(tester).controller!.selection = const TextSelection.collapsed(
             offset: 5,
           );
@@ -126,11 +167,37 @@ void main() {
           await enter(tester, shift: !sendOnEnter, numpad: numpad);
           expect(service.sent.single, (to: 'alice', text: 'first\nsecond'));
           expect(field(tester).controller!.text, isEmpty);
-          expect(field(tester).focusNode!.hasFocus, isTrue);
+          expect(field(tester).focusNode!.hasPrimaryFocus, isTrue);
+          expect(tester.testTextInput.isVisible, isTrue);
           service.sent.clear();
         }
       }, variant: TargetPlatformVariant({platform}));
     }
+
+    testWidgets('send button keeps focus for the next message on $platform', (
+      tester,
+    ) async {
+      await service.messageInputSettings.setSendOnEnter(true);
+      await showChat(tester, platform);
+      await tester.enterText(input, 'first');
+      final sendButton = find.widgetWithIcon(FilledButton, Icons.send);
+      final pointer = await tester.startGesture(
+        tester.getCenter(sendButton),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      expect(field(tester).focusNode!.hasPrimaryFocus, isTrue);
+      await pointer.up();
+      await tester.pumpAndSettle();
+      expect(field(tester).focusNode!.hasPrimaryFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+
+      tester.testTextInput.enterText('second');
+      await enter(tester);
+      expect(service.sent.map((message) => message.text), ['first', 'second']);
+      expect(field(tester).controller!.text, isEmpty);
+      expect(field(tester).focusNode!.hasPrimaryFocus, isTrue);
+    }, variant: TargetPlatformVariant({platform}));
   }
 
   for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
@@ -146,11 +213,15 @@ void main() {
       await service.messageInputSettings.setSendOnEnter(true);
       await tester.pump();
       expect(field(tester).textInputAction, TextInputAction.send);
-      await tester.testTextInput.receiveAction(TextInputAction.send);
-      await tester.pump();
-      expect(service.sent.single.text, 'first\nsecond');
-      expect(field(tester).controller!.text, isEmpty);
-      expect(field(tester).focusNode!.hasFocus, isTrue);
+      for (final text in ['first\nsecond', 'next message']) {
+        tester.testTextInput.enterText(text);
+        await tester.testTextInput.receiveAction(TextInputAction.send);
+        await tester.pumpAndSettle();
+        expect(service.sent.last.text, text);
+        expect(field(tester).controller!.text, isEmpty);
+        expect(field(tester).focusNode!.hasPrimaryFocus, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+      }
     }, variant: TargetPlatformVariant({platform}));
   }
 
@@ -203,6 +274,63 @@ void main() {
     await tester.pump();
     expect(service.sent.single.text, 'draft');
     expect(field(tester).controller!.text, 'draft');
+    expect(field(tester).focusNode!.hasPrimaryFocus, isTrue);
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+  testWidgets('Enter after an attachment keeps the input connection', (
+    tester,
+  ) async {
+    const channel = MethodChannel('miguelruivo.flutter.plugins.filepicker');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (_) async => [
+        {'name': 'report.txt', 'path': '/tmp/report.txt', 'size': 10},
+      ],
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    await showChat(tester, TargetPlatform.macOS);
+    await tester.tap(find.byTooltip('Attach file'));
+    await tester.pumpAndSettle();
+    expect(find.byType(InputChip), findsOneWidget);
+    await tester.enterText(input, 'caption');
+    final editable = tester.state<EditableTextState>(find.byType(EditableText));
+    await enter(tester);
+    expect(service.sentFiles, ['/tmp/report.txt']);
+    expect(find.byType(InputChip), findsNothing);
+    expect(field(tester).focusNode!.hasPrimaryFocus, isTrue);
+    expect(tester.testTextInput.isVisible, isTrue);
+    expect(
+      tester.state<EditableTextState>(find.byType(EditableText)),
+      same(editable),
+    );
+    tester.testTextInput.enterText('next message');
+    await enter(tester);
+    expect(service.sent.map((message) => message.text), [
+      'caption',
+      'next message',
+    ]);
+  }, variant: const TargetPlatformVariant({TargetPlatform.macOS}));
+
+  testWidgets('keyboard activation of Send returns focus to the composer', (
+    tester,
+  ) async {
+    await showChat(tester, TargetPlatform.windows);
+    await tester.enterText(input, 'first');
+    Focus.of(tester.element(find.byIcon(Icons.send))).requestFocus();
+    await tester.pump();
+    expect(field(tester).focusNode!.hasFocus, isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect(service.sent.single.text, 'first');
+    expect(field(tester).focusNode!.hasPrimaryFocus, isTrue);
+    tester.testTextInput.enterText('second');
+    await enter(tester);
+    expect(service.sent.map((message) => message.text), ['first', 'second']);
   }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
 
   for (final platform in [TargetPlatform.android, TargetPlatform.macOS]) {

@@ -13,6 +13,25 @@ import 'package:huginn_messenger/src/services/rns_settings_store.dart';
 import 'package:huginn_messenger/src/services/rns_connector.dart';
 import 'package:huginn_messenger/src/services/rns_node_directory.dart';
 
+// These tests exercise delivery/lifecycle, not production proof-of-work costs.
+const _testStamps = '''[stamps]
+ destination_cost = 8
+ destination_value = 8
+ pr_cost = 4
+ pr_value = 4
+ lr_cost = 4
+''';
+
+class _LocalRnsSettingsStore extends RnsSettingsStore {
+  _LocalRnsSettingsStore(super.directory);
+  @override
+  Future<void> writeConfig(RnsSettings settings) async {
+    await super.writeConfig(settings);
+    final file = File(configPath);
+    await file.writeAsString('${await file.readAsString()}\n$_testStamps');
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
@@ -36,7 +55,7 @@ void main() {
       await serverConfig.writeAsString('''[reticulum]
   share_instance = No
   enable_transport = ${publicHost == null ? 'Yes' : 'No'}
-[interfaces]
+${publicHost == null ? _testStamps : ''}[interfaces]
 ${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n    group_id = reticulum\n    discovery_scope = link\n    watch_interfaces = Yes\n' : ''}  [[Test TCP]]
     type = ${publicHost == null ? 'TCPServerInterface' : 'TCPClientInterface'}
     enabled = Yes
@@ -101,7 +120,9 @@ ${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n  
       if (autoServer) {
         expect(logs.toString(), contains('AutoInterface started'));
       }
-      final store = RnsSettingsStore(Directory('${directory.path}/client-rns'));
+      final store = publicHost == null
+          ? _LocalRnsSettingsStore(Directory('${directory.path}/client-rns'))
+          : RnsSettingsStore(Directory('${directory.path}/client-rns'));
       final dbPath = '${directory.path}/huginn.db';
       // Only the directory and preliminary TCP probe are fixtures. The route
       // verification below uses the real Go core and authenticated Muninn RPC.

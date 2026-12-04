@@ -32,8 +32,13 @@ FFI_PLUGIN_EXPORT char* messenger_delete_failed_message(long handle, const char*
 FFI_PLUGIN_EXPORT char* messenger_save_config(long handle, const char* json_config);
 FFI_PLUGIN_EXPORT char* messenger_cancel_file_download(long handle, const char* file_id);
 
-// Events (polling, returns JSON event or empty string if none)
+// Events: the callback is a thread-safe wake hint (Dart NativeCallable.listener).
+// Unregister with NULL before freeing the callback. Drain events without waiting.
+FFI_PLUGIN_EXPORT void messenger_set_event_callback(long handle, void* callback);
+FFI_PLUGIN_EXPORT void messenger_wake_connections(long handle);
 FFI_PLUGIN_EXPORT char* messenger_get_event(long handle, int timeout_ms);
+FFI_PLUGIN_EXPORT char* messenger_pending_notifications(long handle);
+FFI_PLUGIN_EXPORT char* messenger_ack_notification(long handle, const char* msg_id);
 
 // Memory management
 FFI_PLUGIN_EXPORT void messenger_free_string(char* s);

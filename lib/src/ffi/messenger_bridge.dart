@@ -420,3 +420,48 @@ Future<String> messengerDeletePersonalDownloads(int handle, String selection) =>
         calloc.free(ids);
       }
     });
+
+// Registration/unregistration is serialized with native callback invocation.
+// Listener calls only carry a wake hint, so no native allocation crosses threads.
+typedef _EventWakeNative = Void Function();
+typedef _SetEventCallbackNative = Void Function(Int64, Pointer<Void>);
+typedef _SetEventCallbackDart = void Function(int, Pointer<Void>);
+final _setEventCallback = _lib
+    .lookupFunction<_SetEventCallbackNative, _SetEventCallbackDart>(
+      'messenger_set_event_callback',
+    );
+final _wakeConnections = _lib.lookupFunction<_DestroyNative, _DestroyDart>(
+  'messenger_wake_connections',
+);
+final _pendingNotifications = _lib.lookupFunction<_StrFnNative, _StrFnDart>(
+  'messenger_pending_notifications',
+);
+final _ackNotification = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
+  'messenger_ack_notification',
+);
+
+void Function() messengerListenEvents(int handle, void Function() onWake) {
+  var active = true;
+  final listener = NativeCallable<_EventWakeNative>.listener(() {
+    if (active) onWake();
+  });
+  _setEventCallback(handle, listener.nativeFunction.cast<Void>());
+  return () {
+    if (!active) return;
+    active = false;
+    _setEventCallback(handle, nullptr);
+    listener.close();
+  };
+}
+
+void messengerWakeConnections(int handle) => _wakeConnections(handle);
+String messengerPendingNotifications(int handle) =>
+    _readAndFree(_pendingNotifications(handle));
+String messengerAckNotification(int handle, String id) {
+  final value = id.toNativeUtf8();
+  try {
+    return _readAndFree(_ackNotification(handle, value));
+  } finally {
+    calloc.free(value);
+  }
+}

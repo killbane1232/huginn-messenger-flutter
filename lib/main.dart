@@ -20,6 +20,8 @@ import 'src/widgets/muninn_connection_indicator.dart';
 import 'src/widgets/chat_date_separator.dart';
 import 'src/widgets/message_markdown_text.dart';
 import 'src/widgets/message_formatting.dart';
+import 'src/widgets/message_input_shortcuts.dart';
+import 'src/widgets/message_input_settings_tile.dart';
 import 'src/models/chat_folder.dart';
 import 'src/widgets/chat_folder_navigation.dart';
 import 'src/widgets/chat_folders_screen.dart';
@@ -2638,35 +2640,50 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ),
               const SizedBox(width: 4),
               Expanded(
-                child: MessageFormattingShortcuts(
-                  controller: _msgCtrl,
-                  child: TextField(
-                    controller: _msgCtrl,
-                    focusNode: _msgFocus,
-                    maxLines: 5,
-                    minLines: 1,
-                    textInputAction: TextInputAction.send,
-                    decoration: InputDecoration(
-                      hintText: 'Type a message...',
-                      suffixIcon: MessageFormattingMenu(
+                child: ListenableBuilder(
+                  listenable: widget.service.messageInputSettings,
+                  builder: (context, _) {
+                    final sendOnEnter = widget.service.messageInputSettings
+                        .sendOnEnter(Theme.of(context).platform);
+                    return MessageInputShortcuts(
+                      controller: _msgCtrl,
+                      sendOnEnter: sendOnEnter,
+                      onSend: _send,
+                      child: MessageFormattingShortcuts(
                         controller: _msgCtrl,
-                        focusNode: _msgFocus,
+                        child: TextField(
+                          controller: _msgCtrl,
+                          focusNode: _msgFocus,
+                          maxLines: 5,
+                          minLines: 1,
+                          keyboardType: TextInputType.multiline,
+                          textInputAction: sendOnEnter
+                              ? TextInputAction.send
+                              : TextInputAction.newline,
+                          decoration: InputDecoration(
+                            hintText: 'Type a message...',
+                            suffixIcon: MessageFormattingMenu(
+                              controller: _msgCtrl,
+                              focusNode: _msgFocus,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(24),
+                              borderSide: BorderSide.none,
+                            ),
+                            filled: true,
+                            fillColor: colorScheme.surfaceContainerHighest
+                                .withValues(alpha: 0.5),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 10,
+                            ),
+                          ),
+                          onEditingComplete: () {},
+                          onSubmitted: sendOnEnter ? (_) => _send() : null,
+                        ),
                       ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(24),
-                        borderSide: BorderSide.none,
-                      ),
-                      filled: true,
-                      fillColor: colorScheme.surfaceContainerHighest.withValues(
-                        alpha: 0.5,
-                      ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 10,
-                      ),
-                    ),
-                    onSubmitted: (_) => _send(),
-                  ),
+                    );
+                  },
                 ),
               ),
               const SizedBox(width: 4),
@@ -3117,6 +3134,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 24),
             ],
+            _sectionHeader('Messages', Icons.chat_bubble_outline, colorScheme),
+            MessageInputSettingsTile(
+              settings: widget.service.messageInputSettings,
+            ),
+            const SizedBox(height: 24),
             _sectionHeader('Relogin', Icons.key, colorScheme),
             const SizedBox(height: 8),
             Row(

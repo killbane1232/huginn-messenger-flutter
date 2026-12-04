@@ -18,6 +18,7 @@ import 'chat_folder_library.dart';
 import 'frontend_database.dart';
 import 'sticker_library.dart';
 import 'rns_multicast.dart';
+import 'message_input_settings.dart';
 
 const _uuid = Uuid();
 
@@ -31,6 +32,9 @@ class MessengerService {
        _providedStickers = stickers;
 
   final FrontendDatabase frontendDatabase;
+  late final MessageInputSettings messageInputSettings = MessageInputSettings(
+    frontendDatabase,
+  );
   final StickerLibrary? _providedStickers;
   late final StickerLibrary stickers =
       _providedStickers ?? StickerLibrary(store: frontendDatabase);
@@ -219,6 +223,7 @@ class MessengerService {
     _dbPath = dbPath;
     try {
       await frontendDatabase.initialize();
+      await messageInputSettings.load();
     } catch (_) {
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       return false;
@@ -418,6 +423,7 @@ class MessengerService {
     unawaited(RnsMulticast.setEnabled(false));
     stickers.dispose();
     chatFolders.dispose();
+    messageInputSettings.dispose();
     _cache.dispose();
     _pollTimer?.cancel();
     if (_handle > 0) {

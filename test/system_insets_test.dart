@@ -158,6 +158,8 @@ void main() {
       }
 
       if (screen == 'settings') {
+        await tester.tap(find.byKey(const ValueKey('settings-profile')));
+        await tester.pumpAndSettle();
         final save = find.widgetWithText(FilledButton, 'Save');
         await tester.scrollUntilVisible(
           save,

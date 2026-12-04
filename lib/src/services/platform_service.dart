@@ -13,15 +13,23 @@ class PlatformService {
   );
   static bool _initialized = false;
 
+  static Future<bool> hasActivity() async {
+    if (!Platform.isAndroid) return true;
+    return await _androidChannel.invokeMethod<bool>('hasActivity') ?? false;
+  }
+
   static Future<void> init(MessengerService service) async {
     if (_initialized) return;
     _initialized = true;
 
     if (Platform.isAndroid) {
-      if (!await hasAllFilesAccess()) {
+      _androidChannel.setMethodCallHandler((call) async {
+        if (call.method == "networkChanged") service.wakeConnections();
+      });
+      await _startAndroidService();
+      if (await hasActivity() && !await hasAllFilesAccess()) {
         await requestAllFilesAccess();
       }
-      await _startAndroidService();
       await _setupAndroidDownloads(service);
     }
   }
@@ -42,9 +50,7 @@ class PlatformService {
   }
 
   static Future<void> _startAndroidService() async {
-    try {
-      await _androidChannel.invokeMethod('startService');
-    } catch (_) {}
+    await _androidChannel.invokeMethod('startService');
   }
 
   static Future<void> _stopAndroidService() async {

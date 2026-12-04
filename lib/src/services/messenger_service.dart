@@ -56,7 +56,7 @@ class MessengerService {
   String? _lastSendError;
   MuninnConnectionState _muninnConnectionState =
       MuninnConnectionState.disconnected;
-  Timer? _pollTimer;
+  void Function()? _stopEventListening;
   Future<void> _connectionChanges = Future<void>.value();
   int _pendingConnectionChanges = 0;
   final _eventCtrl = StreamController<AppEvent>.broadcast();
@@ -71,6 +71,28 @@ class MessengerService {
       Map.unmodifiable(_cache.previews);
   Future<void> flushFrontendCache() => _cache.flush();
   Object? get frontendCacheError => _cache.lastError;
+
+  int get runtimeGeneration => _handle;
+  bool wasMessageNotified(String key) => _cache.notifiedMessages.contains(key);
+  void Function()? onNotificationWake;
+  void wakeConnections() {
+    if (isReady) bridge.messengerWakeConnections(_handle);
+  }
+
+  List<ChatMessage> pendingNotifications() {
+    if (!isReady) return [];
+    final data = jsonDecode(bridge.messengerPendingNotifications(_handle));
+    if (data is! List) throw StateError('Could not read notification inbox');
+    return data
+        .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  void acknowledgeNotification(String id) {
+    if (!bridge.messengerAckNotification(_handle, id).contains('"ok"')) {
+      throw StateError('Could not acknowledge notification');
+    }
+  }
 
   bool get isReady => _handle > 0;
   String? get currentUserId => _currentUserId;
@@ -317,8 +339,9 @@ class MessengerService {
 
   /// Reticulum owns process-wide state: await shutdown before creating a core.
   Future<void> stopCore() async {
-    _pollTimer?.cancel();
-    _pollTimer = null;
+    _stopEventListening?.call();
+    _stopEventListening = null;
+
     final handle = _handle;
     _handle = 0;
     if (handle > 0) await bridge.messengerDestroyAsync(handle);
@@ -432,7 +455,8 @@ class MessengerService {
     messageInputSettings.dispose();
     appearanceSettings.dispose();
     _cache.dispose();
-    _pollTimer?.cancel();
+    _stopEventListening?.call();
+    _stopEventListening = null;
     if (_handle > 0) {
       bridge.messengerDestroy(_handle);
       _handle = 0;
@@ -442,7 +466,10 @@ class MessengerService {
   }
 
   void _startPolling() {
-    _pollTimer = Timer.periodic(eventPollInterval, (_) => _poll());
+    final handle = _handle;
+    _stopEventListening = bridge.messengerListenEvents(handle, () {
+      if (_handle == handle) _poll();
+    });
   }
 
   void _setMuninnConnectionState(MuninnConnectionState state) {
@@ -453,10 +480,17 @@ class MessengerService {
 
   void _poll() {
     if (_handle <= 0) return;
-    drainNativeEvents(
+    final handle = _handle;
+    final count = drainNativeEvents(
       readEvent: (timeoutMs) => bridge.messengerGetEvent(_handle, timeoutMs),
       onEvent: _handleEvent,
     );
+    if (count == maxEventsPerPoll) {
+      scheduleMicrotask(() {
+        if (_handle == handle) _poll();
+      });
+    }
+    onNotificationWake?.call();
   }
 
   void _handleEvent(String json) {
@@ -797,7 +831,8 @@ class MessengerService {
 
   bool _recreate(String username, {bool resetCache = false}) {
     if (_handle <= 0 || _dbPath == null || username.isEmpty) return false;
-    _pollTimer?.cancel();
+    _stopEventListening?.call();
+    _stopEventListening = null;
     _setMuninnConnectionState(MuninnConnectionState.connecting);
     bridge.messengerDestroy(_handle);
     _handle = bridge.messengerCreate(

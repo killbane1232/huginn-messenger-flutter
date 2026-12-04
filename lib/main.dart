@@ -8,6 +8,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'huginn_messenger.dart';
 import 'src/services/platform_service.dart';
 import 'src/services/connection_lifecycle.dart';
+import 'src/services/message_notification_dispatcher.dart';
 import 'src/models/rns_settings.dart';
 import 'src/services/rns_settings_store.dart';
 import 'src/services/rns_connector.dart';
@@ -77,25 +78,28 @@ class _HuginnAppState extends State<HuginnApp> {
   String? _error;
   String? _pendingNotificationChatId;
   bool _notificationNavigationScheduled = false;
-  StreamSubscription<AppEvent>? _eventSub;
+  late final _notificationDispatcher = MessageNotificationDispatcher(_service);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(_connectionLifecycle);
+    _notificationDispatcher.start();
     _init();
   }
 
   Future<void> _resumeConnection(Duration away) async {
     if (_loading || _needsNetwork) return;
     await PlatformService.resume();
+    _service.wakeConnections();
+    unawaited(_initPlatformServices());
     if (!mounted) return;
     if (away < const Duration(seconds: 30) &&
         _service.muninnConnectionState == MuninnConnectionState.connected) {
       return;
     }
     try {
-      await _service.recoverRnsConnection();
+      if (!_service.isReady) await _service.recoverRnsConnection();
     } catch (error, stackTrace) {
       debugPrint('Failed to restore Reticulum after resume: $error');
       debugPrintStack(stackTrace: stackTrace);
@@ -106,73 +110,10 @@ class _HuginnAppState extends State<HuginnApp> {
   void dispose() {
     WidgetsBinding.instance.removeObserver(_connectionLifecycle);
     _rnsProgress.dispose();
-    _eventSub?.cancel();
+    _notificationDispatcher.dispose();
     _service.dispose();
     PlatformService.dispose();
     super.dispose();
-  }
-
-  void _onAppEvent(AppEvent event) {
-    if (event is MessageEvent) {
-      final msg = event.message;
-      final chatId = msg.chatId.trim().isNotEmpty ? msg.chatId : msg.from;
-      final peerName = _notificationChatName(chatId, msg.from);
-      final text = msg.text.isNotEmpty
-          ? msg.text
-          : (msg.files.isNotEmpty ? '[File]' : '');
-      if (text.isEmpty) return;
-      final username = _service.currentUsername;
-      final userId = _service.currentUserId;
-      final isOwn =
-          msg.from == username ||
-          msg.from == userId ||
-          (username != null && msg.from.startsWith('$username:'));
-      if (isOwn) return;
-      if (!_markMessageForNotification(msg, chatId)) return;
-      unawaited(
-        _showMessageNotification(
-          chatId: chatId,
-          peerName: peerName,
-          text: text,
-        ),
-      );
-    }
-  }
-
-  Future<void> _showMessageNotification({
-    required String chatId,
-    required String peerName,
-    required String text,
-  }) async {
-    try {
-      await NotificationService.showMessageNotification(
-        chatId: chatId,
-        peerName: peerName,
-        text: text,
-      );
-    } catch (error, stackTrace) {
-      debugPrint('Failed to show message notification: $error');
-      debugPrintStack(stackTrace: stackTrace);
-      if (!mounted) return;
-      _scaffoldMessengerKey.currentState?.showSnackBar(
-        const SnackBar(content: Text('Failed to show message notification.')),
-      );
-    }
-  }
-
-  bool _markMessageForNotification(ChatMessage msg, String chatId) {
-    final key = msg.msgId.isNotEmpty
-        ? msg.msgId
-        : '${msg.from}\u0000$chatId\u0000${msg.timestamp.toUtc().microsecondsSinceEpoch}'
-              '\u0000${msg.text}';
-    return _service.markMessageForNotification(key);
-  }
-
-  String _notificationChatName(String chatId, String senderId) {
-    for (final group in _service.getGroups()) {
-      if (group.uid == chatId) return group.name;
-    }
-    return _peerLoginForDisplay(_service.peers, senderId);
   }
 
   void _handleNotificationTap(String chatId) {
@@ -254,7 +195,6 @@ class _HuginnAppState extends State<HuginnApp> {
         // Existing release users keep their account, database and HTTP servers.
         final ok = await _service.init();
         if (!ok) throw StateError('Failed to init messenger');
-        _eventSub ??= _service.events.listen(_onAppEvent);
         unawaited(_initPlatformServices());
         if (mounted) {
           setState(() {
@@ -266,7 +206,21 @@ class _HuginnAppState extends State<HuginnApp> {
         _scheduleNotificationNavigation();
         return;
       }
-      await _connectRns(_rnsSettings!);
+      // Restore saved native configuration without public-node discovery. This
+      // also lets a sticky service recover while offline and without a window.
+      if (await _service.init(useAutoInterface: _rnsSettings!.usesAuto)) {
+        unawaited(_initPlatformServices());
+        if (mounted) {
+          setState(() {
+            _loading = false;
+            _needsNetwork = false;
+            _needsLogin = _needsLoginSetup(_service.currentUsername);
+          });
+        }
+        _scheduleNotificationNavigation();
+      } else {
+        await _connectRns(_rnsSettings!);
+      }
     } catch (error) {
       if (mounted) {
         setState(() {
@@ -293,7 +247,6 @@ class _HuginnAppState extends State<HuginnApp> {
     } finally {
       if (identical(_rnsConnector, connector)) _rnsConnector = null;
     }
-    _eventSub ??= _service.events.listen(_onAppEvent);
     unawaited(_initPlatformServices());
     if (mounted) {
       setState(() {
@@ -315,8 +268,16 @@ class _HuginnAppState extends State<HuginnApp> {
 
   Future<void> _initPlatformServices() async {
     try {
+      await PlatformService.init(_service).timeout(const Duration(seconds: 8));
+    } catch (error, stackTrace) {
+      debugPrint('Failed to initialize platform services: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+
+    try {
       final initialization = NotificationService.init(
         onNotificationTap: _handleNotificationTap,
+        requestPermission: await PlatformService.hasActivity(),
       );
       // A macOS permission prompt must wait for the user's decision.
       final initialChatId = Platform.isMacOS
@@ -327,6 +288,7 @@ class _HuginnAppState extends State<HuginnApp> {
         _pendingNotificationChatId = initialChatId;
         _scheduleNotificationNavigation();
       }
+      _notificationDispatcher.ready();
       _showNotificationPermissionWarning();
     } catch (error, stackTrace) {
       debugPrint('Failed to initialize notifications: $error');
@@ -336,13 +298,6 @@ class _HuginnAppState extends State<HuginnApp> {
           const SnackBar(content: Text('Failed to initialize notifications.')),
         );
       }
-    }
-
-    try {
-      await PlatformService.init(_service).timeout(const Duration(seconds: 8));
-    } catch (error, stackTrace) {
-      debugPrint('Failed to initialize platform services: $error');
-      debugPrintStack(stackTrace: stackTrace);
     }
   }
 

@@ -24,12 +24,18 @@ class NotificationService {
 
   static Future<String?> init({
     required void Function(String chatId) onNotificationTap,
+    bool requestPermission = true,
   }) async {
-    if (_initialized) return null;
+    if (_initialized) {
+      if (Platform.isAndroid && requestPermission) {
+        await _refreshAndroidPermission();
+      }
+      return null;
+    }
     _initialized = true;
 
     if (Platform.isAndroid) {
-      return _initAndroid(onNotificationTap);
+      return _initAndroid(onNotificationTap, requestPermission);
     }
     if (Platform.isMacOS) {
       _macOSNotifications = MacOSNotificationService();
@@ -52,6 +58,7 @@ class NotificationService {
 
   static Future<String?> _initAndroid(
     void Function(String chatId) onNotificationTap,
+    bool requestPermission,
   ) async {
     _androidPlugin = FlutterLocalNotificationsPlugin();
     try {
@@ -72,7 +79,7 @@ class NotificationService {
     if (android != null) {
       await android.createNotificationChannel(_messagesChannel);
       var enabled = await android.areNotificationsEnabled() ?? false;
-      if (!enabled) {
+      if (!enabled && requestPermission) {
         enabled = await android.requestNotificationsPermission() ?? false;
       }
 
@@ -93,6 +100,24 @@ class NotificationService {
       if (chatId != null && chatId.isNotEmpty) return chatId;
     }
     return null;
+  }
+
+  static Future<void> _refreshAndroidPermission() async {
+    final android = _androidPlugin
+        ?.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    if (android == null) return;
+    var enabled = await android.areNotificationsEnabled() ?? false;
+    if (!enabled) {
+      enabled = await android.requestNotificationsPermission() ?? false;
+    }
+    final channels = await android.getNotificationChannels() ?? [];
+    _notificationsEnabled =
+        enabled &&
+        !channels.any(
+          (c) => c.id == 'huginn_messages' && c.importance == Importance.none,
+        );
   }
 
   static Future<void> _initializeAndroidPlugin(

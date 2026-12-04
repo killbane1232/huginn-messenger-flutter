@@ -14,6 +14,7 @@ import '../models/file_download.dart';
 import '../ffi/messenger_bridge.dart' as bridge;
 import 'event_poller.dart';
 import 'frontend_cache.dart';
+import 'chat_folder_library.dart';
 import 'frontend_database.dart';
 import 'sticker_library.dart';
 import 'rns_multicast.dart';
@@ -24,7 +25,9 @@ class MessengerService {
   MessengerService({
     StickerLibrary? stickers,
     FrontendDatabase? frontendDatabase,
+    ChatFolderLibrary? chatFolders,
   }) : frontendDatabase = frontendDatabase ?? FrontendDatabase(),
+       _providedChatFolders = chatFolders,
        _providedStickers = stickers;
 
   final FrontendDatabase frontendDatabase;
@@ -32,6 +35,10 @@ class MessengerService {
   late final StickerLibrary stickers =
       _providedStickers ?? StickerLibrary(store: frontendDatabase);
   late final FrontendCache _cache = FrontendCache(frontendDatabase);
+  final ChatFolderLibrary? _providedChatFolders;
+  late final ChatFolderLibrary chatFolders =
+      _providedChatFolders ??
+      ChatFolderLibrary(store: DatabaseChatFolderStore(frontendDatabase));
   int _handle = 0;
   bool _useAutoInterface = false;
   String? _currentUserId;
@@ -289,6 +296,7 @@ class MessengerService {
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       return false;
     }
+    await chatFolders.open(_cacheScope);
     getHiddenChatIds();
     getGroups();
     loadPeers();
@@ -409,6 +417,7 @@ class MessengerService {
   void dispose() {
     unawaited(RnsMulticast.setEnabled(false));
     stickers.dispose();
+    chatFolders.dispose();
     _cache.dispose();
     _pollTimer?.cancel();
     if (_handle > 0) {
@@ -750,6 +759,7 @@ class MessengerService {
     _loadConfig();
     if (resetCache || _cache.scope != _cacheScope) {
       _cache.reset(_cacheScope);
+      unawaited(chatFolders.open(_cacheScope));
     }
     getHiddenChatIds();
     getGroups();

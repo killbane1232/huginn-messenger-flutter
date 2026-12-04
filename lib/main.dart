@@ -20,6 +20,9 @@ import 'src/widgets/muninn_connection_indicator.dart';
 import 'src/widgets/chat_date_separator.dart';
 import 'src/widgets/message_markdown_text.dart';
 import 'src/widgets/message_formatting.dart';
+import 'src/models/chat_folder.dart';
+import 'src/widgets/chat_folder_navigation.dart';
+import 'src/widgets/chat_folders_screen.dart';
 
 void main() {
   runApp(const HuginnApp());
@@ -622,6 +625,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   static const _minSearchLength = 3;
+  String? _selectedFolderId;
 
   List<Peer> _peers = [];
   List<GroupChat> _groups = [];
@@ -640,7 +644,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final peers = _peers
         .where(
           (peer) =>
-              !groupIds.contains(peer.displayLogin) && _isChatVisible(peer.key),
+              !groupIds.contains(peer.displayLogin) &&
+              _isChatVisible(peer.key) &&
+              _matchesFolder(peer.key, isGroup: false),
         )
         .toList();
     peers.sort((a, b) {
@@ -663,7 +669,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   List<GroupChat> get _visibleGroups {
-    final groups = _groups.where((group) => _isChatVisible(group.uid));
+    final groups = _groups.where(
+      (group) =>
+          _isChatVisible(group.uid) && _matchesFolder(group.uid, isGroup: true),
+    );
     if (!_searching) return groups.toList();
 
     final query = _searchCtrl.text.trim().toLowerCase();
@@ -677,9 +686,81 @@ class _HomeScreenState extends State<HomeScreen> {
       ? !_deletedSearchResults.contains(chatId)
       : !_hiddenChatIds.contains(chatId);
 
+  ChatFolder? get _selectedFolder {
+    for (final folder in widget.service.chatFolders.folders) {
+      if (folder.id == _selectedFolderId) return folder;
+    }
+    return null;
+  }
+
+  bool _matchesFolder(String chatId, {required bool isGroup}) =>
+      _selectedFolder?.contains(
+        chatId,
+        isGroup: isGroup,
+        unread: widget.service.hasUnreadMessages(chatId),
+      ) ??
+      true;
+
+  void _foldersChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (_selectedFolder == null) _selectedFolderId = null;
+    });
+    unawaited(_loadMessagePreviews());
+  }
+
+  void _selectFolder(String? id) {
+    setState(() => _selectedFolderId = id);
+    unawaited(_loadMessagePreviews());
+  }
+
+  void _manageFolders() => Navigator.of(context).push(
+    MaterialPageRoute(
+      builder: (_) => ChatFoldersScreen(service: widget.service),
+    ),
+  );
+
+  Widget _folderNavigation({required bool vertical}) {
+    final groupIds = _groups.map((group) => group.uid).toSet();
+    final chats = <String, bool>{
+      for (final peer in widget.service.peers)
+        if (!groupIds.contains(peer.displayLogin)) peer.key: false,
+      for (final group in _groups) group.uid: true,
+    };
+    final unread = chats.entries
+        .where(
+          (chat) =>
+              !_hiddenChatIds.contains(chat.key) &&
+              widget.service.hasUnreadMessages(chat.key),
+        )
+        .toList();
+    final folders = widget.service.chatFolders.folders;
+    return ChatFolderNavigation(
+      vertical: vertical,
+      folders: folders,
+      selectedId: _selectedFolderId,
+      allUnreadCount: unread.length,
+      unreadCounts: {
+        for (final folder in folders)
+          folder.id: unread
+              .where(
+                (chat) => folder.contains(
+                  chat.key,
+                  isGroup: chat.value,
+                  unread: true,
+                ),
+              )
+              .length,
+      },
+      onSelected: _selectFolder,
+      onManage: _manageFolders,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
+    widget.service.chatFolders.addListener(_foldersChanged);
     _lastMessages.addAll(widget.service.messagePreviews);
     _hiddenChatIds = widget.service.getHiddenChatIds();
     _peersSub = widget.service.peersStream.listen((peers) {
@@ -766,6 +847,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    widget.service.chatFolders.removeListener(_foldersChanged);
     _peersSub?.cancel();
     _eventSub?.cancel();
     _searchCtrl.dispose();
@@ -846,6 +928,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final verticalFolders = useChatFolderRail(context);
 
     return Scaffold(
       appBar: AppBar(
@@ -873,31 +956,38 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       body: SafeArea(
         top: false,
-        child: Column(
+        child: Row(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: TextField(
-                controller: _searchCtrl,
-                decoration: InputDecoration(
-                  hintText: 'Search peers or groups (3+ characters)...',
-                  prefixIcon: const Icon(Icons.search),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(28),
+            if (verticalFolders) _folderNavigation(vertical: true),
+            Expanded(
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                    child: TextField(
+                      controller: _searchCtrl,
+                      decoration: InputDecoration(
+                        hintText: 'Search peers or groups (3+ characters)...',
+                        prefixIcon: const Icon(Icons.search),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(28),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 12,
+                        ),
+                        filled: true,
+                        fillColor: colorScheme.surfaceContainerHighest
+                            .withValues(alpha: 0.4),
+                      ),
+                      onChanged: _search,
+                    ),
                   ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 12,
-                  ),
-                  filled: true,
-                  fillColor: colorScheme.surfaceContainerHighest.withValues(
-                    alpha: 0.4,
-                  ),
-                ),
-                onChanged: _search,
+                  if (!verticalFolders) _folderNavigation(vertical: false),
+                  Expanded(child: _combinedList(theme, colorScheme)),
+                ],
               ),
             ),
-            Expanded(child: _combinedList(theme, colorScheme)),
           ],
         ),
       ),
@@ -923,7 +1013,11 @@ class _HomeScreenState extends State<HomeScreen> {
     if (groups.isEmpty && peers.isEmpty) {
       return _emptyState(
         _searching ? Icons.search_off : Icons.chat_bubble_outline,
-        _searching ? 'No peers or groups found' : 'No conversations yet',
+        _searching
+            ? 'No peers or groups found'
+            : _selectedFolderId != null
+            ? 'No chats in this folder'
+            : 'No conversations yet',
       );
     }
 
@@ -1179,6 +1273,16 @@ class _HomeScreenState extends State<HomeScreen> {
         Offset.zero & overlay.size,
       ),
       items: [
+        const PopupMenuItem(
+          value: 'folders',
+          child: Row(
+            children: [
+              Icon(Icons.folder_outlined),
+              SizedBox(width: 12),
+              Text('Add to folders'),
+            ],
+          ),
+        ),
         PopupMenuItem(
           value: 'delete',
           child: Row(
@@ -1194,7 +1298,12 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ],
     );
-    if (!mounted || action != 'delete') return;
+    if (!mounted) return;
+    if (action == 'folders') {
+      await showChatFolderPicker(context, widget.service, chatId);
+      return;
+    }
+    if (action != 'delete') return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -2875,6 +2984,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            ListTile(
+              leading: const Icon(Icons.folder_copy_outlined),
+              title: const Text('Chat folders'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => ChatFoldersScreen(service: widget.service),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
             _sectionHeader('Account', Icons.person, colorScheme),
             const SizedBox(height: 8),
             TextField(

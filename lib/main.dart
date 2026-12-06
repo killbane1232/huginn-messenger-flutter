@@ -2644,6 +2644,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         child: TextField(
                           controller: _msgCtrl,
                           focusNode: _msgFocus,
+                          contextMenuBuilder: (context, editableTextState) =>
+                              MessageFormattingContextMenu(
+                                editableTextState: editableTextState,
+                              ),
                           maxLines: 5,
                           minLines: 1,
                           keyboardType: TextInputType.multiline,
@@ -2652,10 +2656,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                               : TextInputAction.newline,
                           decoration: InputDecoration(
                             hintText: 'Type a message...',
-                            suffixIcon: MessageFormattingMenu(
-                              controller: _msgCtrl,
-                              focusNode: _msgFocus,
-                            ),
                             border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(24),
                               borderSide: BorderSide.none,

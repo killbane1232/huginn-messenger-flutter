@@ -2,44 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 enum MessageFormat {
-  bold('Жирный', '**', '**', Icons.format_bold, LogicalKeyboardKey.keyB),
-  italic('Курсив', '__', '__', Icons.format_italic, LogicalKeyboardKey.keyI),
-  code(
-    'Моноширинный',
-    '```',
-    '```',
-    Icons.code,
-    LogicalKeyboardKey.keyM,
-    shift: true,
-  ),
-  strike(
-    'Зачёркнутый',
-    '~~',
-    '~~',
-    Icons.strikethrough_s,
-    LogicalKeyboardKey.keyX,
-    shift: true,
-  ),
-  underline(
-    'Подчёркнутый',
-    '<u>',
-    '</u>',
-    Icons.format_underlined,
-    LogicalKeyboardKey.keyU,
-  ),
-  spoiler(
-    'Спойлер',
-    '||',
-    '||',
-    Icons.visibility_off_outlined,
-    LogicalKeyboardKey.keyP,
-    shift: true,
-  );
+  bold('Жирный', '**', '**', LogicalKeyboardKey.keyB),
+  italic('Курсив', '__', '__', LogicalKeyboardKey.keyI),
+  code('Моноширинный', '```', '```', LogicalKeyboardKey.keyM, shift: true),
+  strike('Зачёркнутый', '~~', '~~', LogicalKeyboardKey.keyX, shift: true),
+  underline('Подчёркнутый', '<u>', '</u>', LogicalKeyboardKey.keyU),
+  spoiler('Спойлер', '||', '||', LogicalKeyboardKey.keyP, shift: true);
 
   final String label;
   final String opening;
   final String closing;
-  final IconData icon;
   final LogicalKeyboardKey key;
   final bool shift;
 
@@ -47,7 +19,6 @@ enum MessageFormat {
     this.label,
     this.opening,
     this.closing,
-    this.icon,
     this.key, {
     this.shift = false,
   });
@@ -106,56 +77,32 @@ class MessageFormattingShortcuts extends StatelessWidget {
   );
 }
 
-class MessageFormattingMenu extends StatelessWidget {
-  final TextEditingController controller;
-  final FocusNode focusNode;
+class MessageFormattingContextMenu extends StatelessWidget {
+  final EditableTextState editableTextState;
 
-  const MessageFormattingMenu({
+  const MessageFormattingContextMenu({
     super.key,
-    required this.controller,
-    required this.focusNode,
+    required this.editableTextState,
   });
 
   @override
   Widget build(BuildContext context) {
-    final mac = Theme.of(context).platform == TargetPlatform.macOS;
-    return PopupMenuButton<MessageFormat>(
-      tooltip: 'Форматирование',
-      icon: const Icon(Icons.text_format_rounded, size: 22),
-      requestFocus: false,
-      onSelected: (format) {
-        format.apply(controller);
-        focusNode.requestFocus();
-      },
-      itemBuilder: (_) => [
-        for (final format in MessageFormat.values)
-          PopupMenuItem(
-            value: format,
-            child: Row(
-              children: [
-                Icon(format.icon, size: 20),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    format.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Flexible(
-                  child: Text(
-                    '${mac ? '⌘' : 'Ctrl+'}${format.shift ? (mac ? '⇧' : 'Shift+') : ''}${format.key.keyLabel}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
+    final controller = editableTextState.widget.controller;
+    final selection = controller.selection;
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: editableTextState.contextMenuAnchors,
+      buttonItems: [
+        ...editableTextState.contextMenuButtonItems,
+        if (selection.isValid && !selection.isCollapsed)
+          for (final format in MessageFormat.values)
+            ContextMenuButtonItem(
+              label: format.label,
+              onPressed: () {
+                editableTextState.hideToolbar();
+                format.apply(controller);
+                editableTextState.widget.focusNode.requestFocus();
+              },
             ),
-          ),
       ],
     );
   }

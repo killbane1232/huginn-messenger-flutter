@@ -15,6 +15,7 @@ class NotificationService {
 
   static FlutterLocalNotificationsPlugin? _androidPlugin;
   static MacOSNotificationService? _macOSNotifications;
+  static LinuxFlutterLocalNotificationsPlugin? _linuxPlugin;
   static bool _initialized = false;
   static bool _notificationsEnabled = true;
   static String _activeNotificationIcon = _notificationIcon;
@@ -46,6 +47,24 @@ class NotificationService {
       } catch (_) {
         _initialized = false;
         _macOSNotifications = null;
+        rethrow;
+      }
+    }
+    if (Platform.isLinux) {
+      _linuxPlugin = LinuxFlutterLocalNotificationsPlugin();
+      try {
+        await _linuxPlugin!.initialize(
+          settings: const LinuxInitializationSettings(
+            defaultActionName: 'Open chat',
+          ),
+          onDidReceiveNotificationResponse: (response) {
+            final chatId = response.payload?.trim();
+            if (chatId != null && chatId.isNotEmpty) onNotificationTap(chatId);
+          },
+        );
+      } catch (_) {
+        _initialized = false;
+        _linuxPlugin = null;
         rethrow;
       }
     }
@@ -152,7 +171,15 @@ class NotificationService {
         text: text,
       );
     } else if (Platform.isLinux) {
-      await _showLinux(peerName, text);
+      if (_linuxPlugin == null) {
+        throw StateError('Linux notifications are not initialized');
+      }
+      await _linuxPlugin!.show(
+        id: chatId.hashCode & 0x7fffffff,
+        title: peerName,
+        body: text,
+        payload: chatId,
+      );
     }
   }
 
@@ -181,9 +208,13 @@ class NotificationService {
     );
   }
 
-  static Future<void> _showLinux(String title, String body) async {
-    try {
-      await Process.run('notify-send', [title, body]);
-    } catch (_) {}
+  static Future<void> dismissChatNotifications(String chatId) async {
+    if (Platform.isAndroid) {
+      await _androidPlugin?.cancel(id: chatId.hashCode);
+    } else if (Platform.isMacOS) {
+      await _macOSNotifications?.dismissChat(chatId);
+    } else if (Platform.isLinux) {
+      await _linuxPlugin?.cancel(id: chatId.hashCode & 0x7fffffff);
+    }
   }
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/src/models/chat_message.dart';
 import 'package:huginn_messenger/src/models/group_chat.dart';
@@ -9,6 +11,8 @@ class InboxService extends MessengerService {
   final pending = <ChatMessage>[];
   final acknowledged = <String>[];
   final notified = <String>{};
+  final unread = <String>[];
+  final read = <String>[];
   int generation = 1;
   @override
   bool get isReady => true;
@@ -35,20 +39,234 @@ class InboxService extends MessengerService {
   @override
   bool markMessageForNotification(String key) => notified.add(key);
   @override
-  void markMessageUnread(ChatMessage message) {}
+  void markMessageUnread(ChatMessage message) => unread.add(message.chatId);
+  @override
+  void markChatRead(String chatId) => read.add(chatId);
   @override
   void rememberMessagePreview(String chatId, ChatMessage message) {}
 }
 
-ChatMessage message(String id) => ChatMessage.fromJson({
-  'msg_id': id,
-  'from': 'alice',
-  'chat_id': 'alice:key',
-  'text': 'hello',
-  'timestamp': DateTime.now().toUtc().toIso8601String(),
-});
+ChatMessage message(String id, {String chatId = 'alice:key'}) =>
+    ChatMessage.fromJson({
+      'msg_id': id,
+      'from': 'alice',
+      'chat_id': chatId,
+      'text': 'hello',
+      'timestamp': DateTime.now().toUtc().toIso8601String(),
+    });
 
 void main() {
+  test(
+    'visible chat is consumed without an alert; background messages alert',
+    () async {
+      final service = InboxService();
+      final owner = Object();
+      service.activeChat.show(owner, 'alice:key');
+      service.pending.add(message('visible'));
+      final shown = <String>[];
+      final dismissed = <String>[];
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => true,
+              present:
+                  ({required chatId, required peerName, required text}) async {
+                    shown.add(chatId);
+                  },
+              dismiss: (chatId) async => dismissed.add(chatId),
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(dismissed, ['alice:key']);
+      expect(shown, isEmpty);
+      expect(service.acknowledged, ['visible']);
+      expect(service.notified, {'visible'});
+      expect(service.unread, isEmpty);
+      expect(service.read, ['alice:key']);
+
+      service.activeChat.hide(owner);
+      service.pending.add(message('background'));
+      dispatcher.wake();
+      await Future<void>.delayed(Duration.zero);
+      expect(shown, ['alice:key']);
+      expect(service.unread, ['alice:key']);
+      expect(service.acknowledged, ['visible', 'background']);
+
+      service.activeChat.show(owner, 'alice:key');
+      await Future<void>.delayed(Duration.zero);
+      expect(dismissed, ['alice:key', 'alice:key']);
+      expect(shown, ['alice:key']);
+    },
+  );
+
+  test(
+    'group suppression uses chat identity and preserves other chats',
+    () async {
+      final service = InboxService();
+      service.activeChat.show(Object(), 'group-id');
+      service.pending.addAll([
+        message('group', chatId: 'group-id'),
+        message('direct'),
+        message('other-group', chatId: 'other-group-id'),
+      ]);
+      final shown = <String>[];
+      final dismissed = <String>[];
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => true,
+              present:
+                  ({required chatId, required peerName, required text}) async {
+                    shown.add(chatId);
+                  },
+              dismiss: (chatId) async => dismissed.add(chatId),
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(dismissed, ['group-id']);
+      expect(shown, ['alice:key', 'other-group-id']);
+      expect(service.pending, isEmpty);
+    },
+  );
+
+  test(
+    'read messages are consumed even when notifications are disabled',
+    () async {
+      final service = InboxService()..pending.add(message('visible'));
+      service.activeChat.show(Object(), 'alice:key');
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => false,
+              present: ({required chatId, required peerName, required text}) async {
+                fail(
+                  'An already visible message must not generate a notification',
+                );
+              },
+              dismiss: (_) async {},
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.acknowledged, ['visible']);
+      expect(service.pending, isEmpty);
+    },
+  );
+
+  test(
+    'opening a chat clears an in-flight alert before newer background alerts',
+    () async {
+      final service = InboxService()..pending.add(message('first'));
+      final owner = Object();
+      final presenting = Completer<void>();
+      final operations = <String>[];
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => true,
+              present:
+                  ({required chatId, required peerName, required text}) async {
+                    operations.add('show:$chatId');
+                    await presenting.future;
+                  },
+              dismiss: (chatId) async => operations.add('dismiss:$chatId'),
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(operations, ['show:alice:key']);
+      service.activeChat.show(owner, 'alice:key');
+      service.activeChat.hide(owner);
+      service.pending.add(message('second'));
+      dispatcher.wake();
+      presenting.complete();
+      for (var i = 0; i < 10 && service.pending.isNotEmpty; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(operations, [
+        'show:alice:key',
+        'dismiss:alice:key',
+        'show:alice:key',
+      ]);
+      expect(service.acknowledged, ['first', 'second']);
+    },
+  );
+
+  test('cleanup failures retry without blocking another chat', () async {
+    final service = InboxService()..pending.add(message('other'));
+    service.activeChat.show(Object(), 'group-id');
+    var attempts = 0;
+    var shown = 0;
+    final dispatcher =
+        MessageNotificationDispatcher(
+            service,
+            notificationsEnabled: () => true,
+            present:
+                ({required chatId, required peerName, required text}) async {
+                  shown++;
+                },
+            dismiss: (_) async {
+              attempts++;
+              if (attempts == 1) throw StateError('cleanup unavailable');
+            },
+          )
+          ..start()
+          ..ready();
+    addTearDown(dispatcher.dispose);
+    await Future<void>.delayed(Duration.zero);
+    expect(shown, 1);
+    expect(service.pending, isEmpty);
+    expect(attempts, 2);
+  });
+
+  test(
+    'a failed old cleanup cannot remove a new background notification',
+    () async {
+      final service = InboxService();
+      final owner = Object();
+      service.activeChat.show(owner, 'alice:key');
+      var cleanupAvailable = false;
+      final operations = <String>[];
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => true,
+              present:
+                  ({required chatId, required peerName, required text}) async {
+                    operations.add('show:$chatId');
+                    cleanupAvailable = true;
+                  },
+              dismiss: (chatId) async {
+                if (!cleanupAvailable) throw StateError('cleanup unavailable');
+                operations.add('dismiss:$chatId');
+              },
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(Duration.zero);
+      service.activeChat.hide(owner);
+      service.pending.add(message('background'));
+      dispatcher.wake();
+      for (var i = 0; i < 10 && service.pending.isNotEmpty; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(operations, ['show:alice:key']);
+      dispatcher.wake();
+      await Future<void>.delayed(Duration.zero);
+      expect(operations, ['show:alice:key']);
+      service.activeChat.show(owner, 'alice:key');
+      await Future<void>.delayed(Duration.zero);
+      expect(operations, ['show:alice:key', 'dismiss:alice:key']);
+    },
+  );
+
   test(
     'failed platform notification stays pending and retries without a widget',
     () async {

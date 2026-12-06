@@ -1494,6 +1494,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _updateChatVisibility();
     // Subscribe to route visibility, including returning from another chat.
     if (ModalRoute.isCurrentOf(context) ?? true) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _markReadIfVisible());
@@ -1502,7 +1503,29 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _updateChatVisibility();
     if (state == AppLifecycleState.resumed) _markReadIfVisible();
+  }
+
+  @override
+  void didUpdateWidget(ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.service != widget.service ||
+        oldWidget.peerId != widget.peerId) {
+      oldWidget.service.activeChat.hide(this);
+      _updateChatVisibility();
+    }
+  }
+
+  void _updateChatVisibility() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    final foreground =
+        lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    if (foreground && (ModalRoute.isCurrentOf(context) ?? true)) {
+      widget.service.activeChat.show(this, widget.peerId);
+    } else {
+      widget.service.activeChat.hide(this);
+    }
   }
 
   void _markReadIfVisible() {
@@ -1516,6 +1539,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.service.activeChat.hide(this);
     _msgCtrl.dispose();
     _msgFocus.dispose();
     _scrollCtrl.dispose();

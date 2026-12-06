@@ -16,14 +16,18 @@ class MessageNotificationDispatcher {
   MessageNotificationDispatcher(
     this.service, {
     MessageNotificationPresenter? present,
+    Future<void> Function(String chatId)? dismiss,
     bool Function()? notificationsEnabled,
   }) : _present = present ?? NotificationService.showMessageNotification,
+       _dismiss = dismiss ?? NotificationService.dismissChatNotifications,
        _notificationsEnabled =
            notificationsEnabled ??
            (() => NotificationService.notificationsEnabled);
 
   final MessageNotificationPresenter _present;
+  final Future<void> Function(String chatId) _dismiss;
   final bool Function() _notificationsEnabled;
+  final _chatsToDismiss = <String>{};
 
   final MessengerService service;
   bool _running = false;
@@ -33,11 +37,33 @@ class MessageNotificationDispatcher {
 
   void start() {
     service.onNotificationWake = wake;
+    service.activeChat.addListener(_activeChatChanged);
+    _activeChatChanged();
   }
 
   void ready() {
     _ready = true;
+    _activeChatChanged();
+  }
+
+  void _activeChatChanged() {
+    final chatId = service.activeChat.chatId;
+    if (chatId != null) _chatsToDismiss.add(chatId);
     wake();
+  }
+
+  Future<void> _dismissOpenedChats() async {
+    for (final chatId in _chatsToDismiss.toList()) {
+      if (_disposed) return;
+      _chatsToDismiss.remove(chatId);
+      try {
+        await _dismiss(chatId);
+      } catch (error) {
+        // Retry on the next event/resume without blocking other notifications.
+        _chatsToDismiss.add(chatId);
+        Zone.current.print('Message notification cleanup deferred: $error');
+      }
+    }
   }
 
   void wake() {
@@ -50,8 +76,14 @@ class MessageNotificationDispatcher {
     _running = true;
     final generation = service.runtimeGeneration;
     try {
-      while (_pending && service.isReady && !_disposed) {
+      while (_pending && !_disposed) {
         _pending = false;
+        await _dismissOpenedChats();
+        if (!service.isReady ||
+            service.runtimeGeneration != generation ||
+            _disposed) {
+          return;
+        }
         final messages = service.pendingNotifications();
         for (final message in messages) {
           if (service.runtimeGeneration != generation || _disposed) return;
@@ -61,10 +93,17 @@ class MessageNotificationDispatcher {
               message.from == username ||
               (username != null && message.from.startsWith('$username:'));
           if (!own && !service.wasMessageNotified(message.msgId)) {
-            if (!_notificationsEnabled()) return;
             final chatId = message.chatId.isEmpty
                 ? message.from
                 : message.chatId;
+            if (service.activeChat.chatId == chatId) {
+              service.rememberMessagePreview(chatId, message);
+              service.markChatRead(chatId);
+              service.markMessageForNotification(message.msgId);
+              service.acknowledgeNotification(message.msgId);
+              continue;
+            }
+            if (!_notificationsEnabled()) return;
             var name = message.from.split(':').first;
             for (final group in service.getGroups()) {
               if (group.uid == chatId) name = group.name;
@@ -82,7 +121,13 @@ class MessageNotificationDispatcher {
             service.markMessageUnread(message);
             service.rememberMessagePreview(chatId, message);
             if (text.isNotEmpty) {
+              // A new background alert replaces the old one. A failed cleanup
+              // from an earlier visit must not later remove this new alert.
+              _chatsToDismiss.remove(chatId);
               await _present(chatId: chatId, peerName: name, text: text);
+              // Opening a chat can race a platform notification already in flight.
+              // Clear it before presenting the next (possibly background) message.
+              await _dismissOpenedChats();
             }
             if (service.runtimeGeneration != generation || _disposed) return;
             service.markMessageForNotification(message.msgId);
@@ -98,12 +143,15 @@ class MessageNotificationDispatcher {
     } finally {
       _running = false;
       // A replacement core may have become ready while a platform call awaited.
-      if (service.runtimeGeneration != generation && !_disposed) wake();
+      if ((service.runtimeGeneration != generation || _pending) && !_disposed) {
+        wake();
+      }
     }
   }
 
   void dispose() {
     _disposed = true;
+    service.activeChat.removeListener(_activeChatChanged);
     service.onNotificationWake = null;
   }
 }

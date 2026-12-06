@@ -229,6 +229,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(service.hasUnreadMessages(alice.key), isFalse);
 
+      expect(service.activeChat.chatId, alice.key);
+
       service.receive(_message(alice, 'Visible', '2026-11-29T10:01:00Z'));
       service.receive(_message(bob, 'Other chat', '2026-11-29T10:02:00Z'));
       await tester.pumpAndSettle();
@@ -236,12 +238,25 @@ void main() {
       expect(service.hasUnreadMessages(bob.key), isTrue);
 
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(service.activeChat.chatId, isNull);
       service.receive(_message(alice, 'In background', '2026-11-29T10:03:00Z'));
       await tester.pumpAndSettle();
       expect(service.hasUnreadMessages(alice.key), isTrue);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
       expect(service.hasUnreadMessages(alice.key), isFalse);
+      expect(service.activeChat.chatId, alice.key);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      expect(service.activeChat.chatId, isNull);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      expect(service.activeChat.chatId, isNull);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(service.activeChat.chatId, alice.key);
 
       final navigator = tester.state<NavigatorState>(find.byType(Navigator));
       unawaited(
@@ -254,14 +269,17 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(service.hasUnreadMessages(bob.key), isFalse);
+      expect(service.activeChat.chatId, bob.key);
       service.receive(_message(alice, 'Covered chat', '2026-11-29T10:04:00Z'));
       await tester.pumpAndSettle();
       expect(service.hasUnreadMessages(alice.key), isTrue);
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(service.hasUnreadMessages(alice.key), isFalse);
+      expect(service.activeChat.chatId, alice.key);
       await tester.pageBack();
       await tester.pumpAndSettle();
+      expect(service.activeChat.chatId, isNull);
       expect(unread(alice.key), findsNothing);
       expect(unread(bob.key), findsNothing);
     },

@@ -14,6 +14,7 @@ import '../models/file_download.dart';
 import '../models/file_storage.dart';
 import '../ffi/messenger_bridge.dart' as bridge;
 import 'event_poller.dart';
+import 'active_chat.dart';
 import 'frontend_cache.dart';
 import 'chat_folder_library.dart';
 import 'frontend_database.dart';
@@ -34,6 +35,7 @@ class MessengerService {
        _providedStickers = stickers;
 
   final FrontendDatabase frontendDatabase;
+  final activeChat = ActiveChat();
   late final AppearanceSettings appearanceSettings = AppearanceSettings(
     frontendDatabase,
   );
@@ -450,6 +452,7 @@ class MessengerService {
 
   void dispose() {
     unawaited(RnsMulticast.setEnabled(false));
+    activeChat.dispose();
     stickers.dispose();
     chatFolders.dispose();
     messageInputSettings.dispose();

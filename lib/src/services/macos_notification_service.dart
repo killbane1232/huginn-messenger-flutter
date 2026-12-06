@@ -66,4 +66,18 @@ class MacOSNotificationService {
   }
 
   Future<bool?> openSettings() => _plugin.openAppNotificationSettings();
+
+  Future<void> dismissChat(String chatId) async {
+    if (!_ready) return;
+    final ids = <int>{chatId.hashCode & 0x7fffffff};
+    // Match persisted notifications too, even if their IDs predate this launch.
+    for (final notification in await _plugin.getActiveNotifications()) {
+      if (notification.payload == chatId && notification.id != null) {
+        ids.add(notification.id!);
+      }
+    }
+    for (final id in ids) {
+      await _plugin.cancel(id: id);
+    }
+  }
 }

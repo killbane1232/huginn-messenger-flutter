@@ -12,6 +12,7 @@ void main() {
   late bool permitted;
   late bool requestGranted;
   Map<String, Object?>? launch;
+  late List<Map<String, Object?>> activeNotifications;
 
   setUp(() {
     service = MacOSNotificationService();
@@ -19,6 +20,7 @@ void main() {
     permitted = true;
     requestGranted = false;
     launch = null;
+    activeNotifications = [];
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
       switch (call.method) {
@@ -33,7 +35,10 @@ void main() {
         case 'getNotificationAppLaunchDetails':
           return launch;
         case 'show':
+        case 'cancel':
           return null;
+        case 'getActiveNotifications':
+          return activeNotifications;
         default:
           throw StateError('Unexpected notification call: ${call.method}');
       }
@@ -41,6 +46,27 @@ void main() {
   });
 
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+  test(
+    'opening a chat removes its old alerts and leaves other chats alone',
+    () async {
+      await service.init(onNotificationTap: (_) {});
+      activeNotifications = [
+        {'id': 42, 'payload': 'alice:key'},
+        {'id': 43, 'payload': 'alice:key'},
+        {'id': 44, 'payload': 'bob:key'},
+      ];
+      await service.dismissChat('alice:key');
+      final cancelled = calls
+          .where((call) => call.method == 'cancel')
+          .map((call) => call.arguments);
+      expect(
+        cancelled,
+        unorderedEquals(['alice:key'.hashCode & 0x7fffffff, 42, 43]),
+      );
+      expect(cancelled, isNot(contains(44)));
+    },
+  );
 
   test(
     'requests alerts and sound when not authorized; denial suppresses messages',

@@ -213,18 +213,25 @@ void main() {
             child: TextField(
               controller: controller,
               focusNode: focus,
-              decoration: InputDecoration(
-                suffixIcon: MessageFormattingMenu(
-                  controller: controller,
-                  focusNode: focus,
-                ),
-              ),
+              contextMenuBuilder: (context, editableTextState) =>
+                  MessageFormattingContextMenu(
+                    editableTextState: editableTextState,
+                  ),
             ),
           ),
         ),
       ),
     );
     await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Форматирование'), findsNothing);
+    final editable = tester.state<EditableTextState>(find.byType(EditableText));
+    editable.showToolbar();
+    await tester.pumpAndSettle();
+    for (final format in MessageFormat.values) {
+      expect(find.text(format.label), findsNothing);
+    }
+    editable.hideToolbar();
     controller.selection = const TextSelection(baseOffset: 0, extentOffset: 5);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
@@ -234,12 +241,20 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
     expect(controller.text, '**__Hello__**');
-    await tester.tap(find.byTooltip('Форматирование'));
     await tester.pumpAndSettle();
+    editable.showToolbar();
+    await tester.pumpAndSettle();
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Cut'), findsOneWidget);
+    for (final format in MessageFormat.values) {
+      expect(find.text(format.label), findsOneWidget);
+    }
     await tester.tap(find.text('Подчёркнутый'));
     await tester.pumpAndSettle();
     expect(controller.text, '**__<u>Hello</u>__**');
+    expect(controller.selection.textInside(controller.text), 'Hello');
+    expect(find.byType(MessageFormattingContextMenu), findsNothing);
     expect(focus.hasFocus, isTrue);
     expect(tester.takeException(), isNull);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 }

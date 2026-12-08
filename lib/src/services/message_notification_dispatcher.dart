@@ -87,6 +87,10 @@ class MessageNotificationDispatcher {
         final messages = service.pendingNotifications();
         for (final message in messages) {
           if (service.runtimeGeneration != generation || _disposed) return;
+          if (message.isHidden) {
+            service.acknowledgeNotification(message.msgId);
+            continue;
+          }
           final username = service.currentUsername;
           final own =
               message.from == service.currentUserId ||

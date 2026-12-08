@@ -516,16 +516,17 @@ class MessengerService {
         _cache.save();
         _peersCtrl.add(list);
         _eventCtrl.add(PeersEvent(list));
-      } else if (type == 'message' && raw != null) {
+      } else if ((type == 'message' || type == 'message_edited') &&
+          raw != null) {
         final msg = ChatMessage.fromJson(raw as Map<String, dynamic>);
-        if (!_deletedMessageIds.contains(msg.msgId)) {
+        if (!msg.isHidden && !_deletedMessageIds.contains(msg.msgId)) {
           _rememberFilePaths([msg]);
           if (msg.chatId.isNotEmpty) {
-            _hiddenChatIds.remove(msg.chatId);
+            if (type != 'message_edited') _hiddenChatIds.remove(msg.chatId);
             rememberMessagePreview(msg.chatId, msg);
           }
-          markMessageUnread(msg);
-          _eventCtrl.add(MessageEvent(msg));
+          if (type != 'message_edited') markMessageUnread(msg);
+          _eventCtrl.add(MessageEvent(msg, edited: type == 'message_edited'));
         }
       } else if (type == 'file_ready' && raw != null) {
         final m = raw as Map<String, dynamic>;
@@ -607,6 +608,7 @@ class MessengerService {
     try {
       final messages = (jsonDecode(json) as List)
           .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
+          .where((message) => !message.isHidden)
           .toList();
       _rememberFilePaths(messages);
       return messages;
@@ -631,6 +633,7 @@ class MessengerService {
     try {
       final list = (jsonDecode(json) as List)
           .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
+          .where((message) => !message.isHidden)
           .toList();
       _rememberFilePaths(list);
       if (offset == 0) {
@@ -653,6 +656,56 @@ class MessengerService {
     }
     final r = bridge.messengerSendMessage(_handle, to, text, ttl);
     return _acceptSendResult(r);
+  }
+
+  ChatMessage? editMessage(ChatMessage original, String text) {
+    if (_handle <= 0) {
+      _lastSendError = 'Messenger is not ready';
+      return null;
+    }
+    final response = bridge.messengerEditMessage(
+      _handle,
+      jsonEncode({
+        'message_id': original.msgId,
+        'chat_id': original.chatId,
+        'text': text,
+        'expected_revision': original.revision,
+        'expected_revision_id': original.revisionId,
+      }),
+    );
+    if (!_acceptSendResult(response)) return null;
+    final data = jsonDecode(response) as Map<String, dynamic>;
+    final message = ChatMessage.fromJson(
+      data['message'] as Map<String, dynamic>,
+    );
+    rememberMessagePreview(message.chatId, message);
+    _eventCtrl.add(MessageEvent(message, edited: true));
+    return message;
+  }
+
+  bool sendCallback(
+    String messageId,
+    int row,
+    int column, {
+    int? expectedRevision,
+    String expectedRevisionId = '',
+  }) {
+    if (_handle <= 0) {
+      _lastSendError = 'Messenger is not ready';
+      return false;
+    }
+    return _acceptSendResult(
+      bridge.messengerSendCallback(
+        _handle,
+        jsonEncode({
+          'message_id': messageId,
+          'row': row,
+          'column': column,
+          'expected_revision': ?expectedRevision,
+          'expected_revision_id': expectedRevisionId,
+        }),
+      ),
+    );
   }
 
   bool sendFile(String to, String text, String filePath, {int ttl = 0}) {
@@ -881,6 +934,7 @@ class MessengerService {
 
   /// Track live arrivals only; loading history or previews must not mark a chat.
   void markMessageUnread(ChatMessage message) {
+    if (message.isHidden) return;
     final username = currentUsername;
     if (message.chatId.isEmpty ||
         message.chatId == savedMessagesChatId ||
@@ -906,11 +960,18 @@ class MessengerService {
   }
 
   void rememberMessagePreview(String chatId, ChatMessage message) {
+    if (message.isHidden) return;
     if (_hiddenChatIds.contains(chatId) ||
         _deletedMessageIds.contains(message.msgId)) {
       return;
     }
     final previous = _cache.previews[chatId];
+    if (previous != null &&
+        message.msgId.isNotEmpty &&
+        previous.msgId == message.msgId &&
+        !message.shouldReplace(previous)) {
+      return;
+    }
     if (previous != null && message.timestamp.isBefore(previous.timestamp)) {
       return;
     }

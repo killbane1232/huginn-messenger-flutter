@@ -1,6 +1,23 @@
 import 'message_markdown.dart';
 
 class ChatMessage {
+  final int revision;
+  final String revisionId;
+  final DateTime? editedAt;
+  final String authorKey;
+
+  bool isNewerThan(ChatMessage other) =>
+      revision > other.revision ||
+      (revision == other.revision &&
+          revisionId.compareTo(other.revisionId) > 0);
+
+  bool shouldReplace(ChatMessage other) =>
+      isNewerThan(other) ||
+      (revision == other.revision &&
+          revisionId == other.revisionId &&
+          other.sendFailed &&
+          !sendFailed);
+
   final String from;
   final String chatId;
   final String text;
@@ -8,6 +25,12 @@ class ChatMessage {
   final String msgId;
   final List<FileMeta> files;
   final String sendError;
+  final InlineKeyboardMarkup? replyMarkup;
+  final Map<String, dynamic>? callbackQuery;
+  final String replyToMessageId;
+  final bool hidden;
+
+  bool get isHidden => hidden || callbackQuery != null;
 
   bool get sendFailed => sendError.isNotEmpty;
 
@@ -17,6 +40,10 @@ class ChatMessage {
       text.startsWith('You were invited to group chat: ');
 
   ChatMessage({
+    this.revision = 0,
+    this.revisionId = '',
+    this.editedAt,
+    this.authorKey = '',
     required this.from,
     this.chatId = '',
     required this.text,
@@ -24,6 +51,10 @@ class ChatMessage {
     this.msgId = '',
     this.files = const [],
     this.sendError = '',
+    this.replyMarkup,
+    this.callbackQuery,
+    this.replyToMessageId = '',
+    this.hidden = false,
   });
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
@@ -34,6 +65,10 @@ class ChatMessage {
       }
     }
     return ChatMessage(
+      revision: json['revision'] as int? ?? 0,
+      revisionId: json['revision_id'] as String? ?? '',
+      editedAt: DateTime.tryParse(json['edited_at'] as String? ?? ''),
+      authorKey: json['author_key'] as String? ?? '',
       from: json['from'] as String? ?? '',
       chatId: json['chat_id'] as String? ?? '',
       text: json['text'] as String? ?? '',
@@ -43,15 +78,35 @@ class ChatMessage {
       msgId: json['msg_id'] as String? ?? '',
       files: filesList,
       sendError: json['send_error'] as String? ?? '',
+      replyMarkup: json['reply_markup'] is Map<String, dynamic>
+          ? InlineKeyboardMarkup.fromJson(
+              json['reply_markup'] as Map<String, dynamic>,
+            )
+          : null,
+      callbackQuery: json['callback_query'] as Map<String, dynamic>?,
+      replyToMessageId:
+          (json['reply_parameters'] as Map<String, dynamic>?)?['message_id']
+              as String? ??
+          '',
+      hidden: json['hidden'] == true,
     );
   }
 
   Map<String, dynamic> toJson() => {
+    'revision': revision,
+    if (revisionId.isNotEmpty) 'revision_id': revisionId,
+    if (editedAt != null) 'edited_at': editedAt!.toIso8601String(),
+    if (authorKey.isNotEmpty) 'author_key': authorKey,
     'from': from,
     'chat_id': chatId,
     'text': text,
     'timestamp': timestamp.toIso8601String(),
     'msg_id': msgId,
+    if (replyMarkup != null) 'reply_markup': replyMarkup!.toJson(),
+    if (callbackQuery != null) 'callback_query': callbackQuery,
+    if (replyToMessageId.isNotEmpty)
+      'reply_parameters': {'message_id': replyToMessageId},
+    if (hidden) 'hidden': true,
     if (sendFailed) 'send_error': sendError,
     if (files.isNotEmpty) 'files': files.map((file) => file.toJson()).toList(),
   };
@@ -170,4 +225,49 @@ class FileMeta {
     if (filePath.isNotEmpty) return filePath;
     return downloadedPaths[fileId];
   }
+}
+
+class InlineKeyboardButton {
+  final String text;
+  final String callbackData;
+
+  const InlineKeyboardButton({required this.text, required this.callbackData});
+
+  factory InlineKeyboardButton.fromJson(Map<String, dynamic> json) =>
+      InlineKeyboardButton(
+        text: json['text'] as String? ?? '',
+        callbackData: json['callback_data'] as String? ?? '',
+      );
+
+  Map<String, dynamic> toJson() => {
+    'text': text,
+    'callback_data': callbackData,
+  };
+}
+
+class InlineKeyboardMarkup {
+  final List<List<InlineKeyboardButton>> inlineKeyboard;
+
+  const InlineKeyboardMarkup({required this.inlineKeyboard});
+
+  factory InlineKeyboardMarkup.fromJson(Map<String, dynamic> json) =>
+      InlineKeyboardMarkup(
+        inlineKeyboard: (json['inline_keyboard'] as List? ?? [])
+            .map(
+              (row) => (row as List)
+                  .map(
+                    (button) => InlineKeyboardButton.fromJson(
+                      button as Map<String, dynamic>,
+                    ),
+                  )
+                  .toList(),
+            )
+            .toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'inline_keyboard': inlineKeyboard
+        .map((row) => row.map((button) => button.toJson()).toList())
+        .toList(),
+  };
 }

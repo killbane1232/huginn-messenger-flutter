@@ -23,6 +23,10 @@ FFI_PLUGIN_EXPORT char* messenger_get_downloads_dir(long handle);
 FFI_PLUGIN_EXPORT char* messenger_get_file_path(long handle, const char* file_id);
 FFI_PLUGIN_EXPORT char* messenger_get_file_downloads(long handle);
 
+FFI_PLUGIN_EXPORT char* messenger_edit_message(long handle, const char* request);
+FFI_PLUGIN_EXPORT char* messenger_send_message_json(long handle, const char* request);
+FFI_PLUGIN_EXPORT char* messenger_send_callback(long handle, const char* message_id, int row, int column);
+
 // Actions (return JSON: {"status":"ok"} or {"error":"..."})
 FFI_PLUGIN_EXPORT char* messenger_delete_chat(long handle, const char* chat_id);
 FFI_PLUGIN_EXPORT char* messenger_send_message(long handle, const char* to, const char* text, int ttl);
@@ -46,3 +50,5 @@ FFI_PLUGIN_EXPORT void messenger_free_string(char* s);
 FFI_PLUGIN_EXPORT char* messenger_get_personal_file_storage(long handle);
 FFI_PLUGIN_EXPORT char* messenger_clear_personal_file_chunks(long handle, const char* selection_json);
 FFI_PLUGIN_EXPORT char* messenger_delete_personal_downloads(long handle, const char* selection_json);
+
+FFI_PLUGIN_EXPORT char* messenger_send_callback_json(long handle, const char* request);

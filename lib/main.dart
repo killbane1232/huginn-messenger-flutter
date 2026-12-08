@@ -1657,7 +1657,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     if (_attachedFiles.isEmpty) {
       bool ok;
-      ok = widget.service.sendMessage(widget.peerId, text);
+      ok = widget.service.sendMessage(
+        widget.peerId,
+        text,
+        replyToMessageId: _replyingTo?.msgId,
+      );
       if (ok) {
         _msgCtrl.clear();
         if (_replyingTo != null) {
@@ -1682,6 +1686,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         widget.peerId,
         text,
         _attachedFiles[i].path,
+        replyToMessageId: _replyingTo?.msgId,
       );
       if (ok) {
         queuedFiles.add(_attachedFiles[i]);
@@ -1711,7 +1716,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final text = _replyingTo == null
         ? sticker
         : _replyText(_replyingTo!, sticker);
-    final ok = widget.service.sendMessage(widget.peerId, text);
+    final ok = widget.service.sendMessage(
+      widget.peerId,
+      text,
+      replyToMessageId: _replyingTo?.msgId,
+    );
     if (ok && _replyingTo != null) {
       setState(() => _replyingTo = null);
     }

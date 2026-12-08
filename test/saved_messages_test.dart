@@ -29,7 +29,12 @@ class _Messenger extends MessengerService {
     int offset = 0,
   }) async => history[peerId] ?? [];
   @override
-  bool sendMessage(String to, String text, {int ttl = 0}) {
+  bool sendMessage(
+    String to,
+    String text, {
+    int ttl = 0,
+    String? replyToMessageId,
+  }) {
     sent.add((to: to, text: text));
     return true;
   }

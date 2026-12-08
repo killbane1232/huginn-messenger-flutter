@@ -120,6 +120,9 @@ final _getMessagesPaginated = _lib
 final _editMessage = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
   'messenger_edit_message',
 );
+final _sendMessageJson = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
+  'messenger_send_message_json',
+);
 final _sendCallback = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
   'messenger_send_callback_json',
 );
@@ -265,6 +268,15 @@ String messengerSendMessage(int handle, String to, String text, int ttl) {
   calloc.free(t);
   calloc.free(x);
   return r;
+}
+
+String messengerSendMessageJson(int handle, String request) {
+  final value = request.toNativeUtf8();
+  try {
+    return _readAndFree(_sendMessageJson(handle, value));
+  } finally {
+    calloc.free(value);
+  }
 }
 
 String messengerSendFile(

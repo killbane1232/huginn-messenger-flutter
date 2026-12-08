@@ -31,6 +31,7 @@ class _Messenger extends MessengerService {
   final sent = <({String to, String text})>[];
   final updates = StreamController<AppEvent>.broadcast();
   final sentFiles = <String>[];
+  final replyIds = <String?>[];
   bool acceptSend = true;
 
   @override
@@ -47,8 +48,14 @@ class _Messenger extends MessengerService {
   }) async => [];
 
   @override
-  bool sendMessage(String to, String text, {int ttl = 0}) {
+  bool sendMessage(
+    String to,
+    String text, {
+    int ttl = 0,
+    String? replyToMessageId,
+  }) {
     sent.add((to: to, text: text));
+    replyIds.add(replyToMessageId);
     if (acceptSend) {
       updates.add(
         MessageEvent(
@@ -66,9 +73,15 @@ class _Messenger extends MessengerService {
   }
 
   @override
-  bool sendFile(String to, String text, String filePath, {int ttl = 0}) {
+  bool sendFile(
+    String to,
+    String text,
+    String filePath, {
+    int ttl = 0,
+    String? replyToMessageId,
+  }) {
     sentFiles.add(filePath);
-    return sendMessage(to, text, ttl: ttl);
+    return sendMessage(to, text, ttl: ttl, replyToMessageId: replyToMessageId);
   }
 
   @override
@@ -332,6 +345,59 @@ void main() {
     await enter(tester);
     expect(service.sent.map((message) => message.text), ['first', 'second']);
   }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+  for (final withFile in [false, true]) {
+    testWidgets('Reply sends the message ID (attachment=$withFile)', (
+      tester,
+    ) async {
+      const channel = MethodChannel('miguelruivo.flutter.plugins.filepicker');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        (_) async => [
+          {'name': 'reply.txt', 'path': '/tmp/reply.txt', 'size': 1},
+        ],
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channel,
+          null,
+        ),
+      );
+      await showChat(tester, TargetPlatform.macOS);
+      service.updates.add(
+        MessageEvent(
+          ChatMessage(
+            from: 'alice',
+            chatId: 'alice',
+            msgId: 'original',
+            text: 'Question',
+            timestamp: DateTime(2026, 12, 8),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Question'), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reply'));
+      await tester.pumpAndSettle();
+      if (withFile) {
+        await tester.tap(find.byTooltip('Attach file'));
+        await tester.pumpAndSettle();
+      }
+      await tester.enterText(input, 'Answer');
+      service.acceptSend = false;
+      await enter(tester);
+      expect(service.replyIds, ['original']);
+      expect(field(tester).controller!.text, 'Answer');
+      service.acceptSend = true;
+      await enter(tester);
+      expect(service.replyIds, ['original', 'original']);
+      expect(FormattedMessageText.parse(service.sent.last.text).body, 'Answer');
+      await tester.enterText(input, 'Next');
+      await enter(tester);
+      expect(service.replyIds.last, isNull);
+    }, variant: const TargetPlatformVariant({TargetPlatform.macOS}));
+  }
 
   for (final platform in [TargetPlatform.android, TargetPlatform.macOS]) {
     testWidgets('settings switch saves immediately on $platform', (

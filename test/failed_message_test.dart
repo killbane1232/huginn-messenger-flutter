@@ -27,7 +27,12 @@ class _Messenger extends MessengerService {
   }) async => List.of(messages);
 
   @override
-  bool sendMessage(String to, String text, {int ttl = 0}) {
+  bool sendMessage(
+    String to,
+    String text, {
+    int ttl = 0,
+    String? replyToMessageId,
+  }) {
     final message = _failedMessage(text: text);
     messages.add(message);
     updates.add(MessageEvent(message));

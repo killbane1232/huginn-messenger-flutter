@@ -13,6 +13,7 @@ class _Messenger extends MessengerService {
 
   final messages = <ChatMessage>[];
   final sent = <String>[];
+  final replyIds = <String?>[];
   bool sendSucceeds = true;
 
   @override
@@ -23,8 +24,16 @@ class _Messenger extends MessengerService {
   }) async => messages;
 
   @override
-  bool sendMessage(String to, String text, {int ttl = 0}) {
-    if (sendSucceeds) sent.add(text);
+  bool sendMessage(
+    String to,
+    String text, {
+    int ttl = 0,
+    String? replyToMessageId,
+  }) {
+    if (sendSucceeds) {
+      sent.add(text);
+      replyIds.add(replyToMessageId);
+    }
     return sendSucceeds;
   }
 }
@@ -364,6 +373,32 @@ void main() {
     expect(tabs.controller!.index, 2);
     expect(find.text('Создать стикер'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('sticker replies carry the original message ID', (tester) async {
+    service.messages.add(
+      ChatMessage(
+        from: 'alice',
+        chatId: 'alice',
+        msgId: 'original',
+        text: 'Question',
+        timestamp: DateTime(2026, 12, 8),
+      ),
+    );
+    await showChat(tester);
+    await tester.tap(find.text('Question'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reply'));
+    await tester.pumpAndSettle();
+    await openPicker(tester);
+    await tester.tap(find.text('(^_^)'));
+    await tester.pumpAndSettle();
+    expect(service.replyIds, ['original']);
+    expect(FormattedMessageText.parse(service.sent.single).body, '(^_^)');
+    await openPicker(tester);
+    await tester.tap(find.text('(^_^)'));
+    await tester.pumpAndSettle();
+    expect(service.replyIds, ['original', null]);
   });
 
   testWidgets('reorders categories while preserving the selected category', (

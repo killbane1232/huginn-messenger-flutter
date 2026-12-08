@@ -649,12 +649,27 @@ class MessengerService {
     }
   }
 
-  bool sendMessage(String to, String text, {int ttl = 0}) {
+  bool sendMessage(
+    String to,
+    String text, {
+    int ttl = 0,
+    String? replyToMessageId,
+  }) {
     if (_handle <= 0) {
       _lastSendError = 'Messenger is not ready';
       return false;
     }
-    final r = bridge.messengerSendMessage(_handle, to, text, ttl);
+    final r = replyToMessageId == null
+        ? bridge.messengerSendMessage(_handle, to, text, ttl)
+        : bridge.messengerSendMessageJson(
+            _handle,
+            jsonEncode({
+              'chat_id': to,
+              'text': text,
+              'ttl_seconds': ttl,
+              'reply_parameters': {'message_id': replyToMessageId},
+            }),
+          );
     return _acceptSendResult(r);
   }
 
@@ -708,12 +723,29 @@ class MessengerService {
     );
   }
 
-  bool sendFile(String to, String text, String filePath, {int ttl = 0}) {
+  bool sendFile(
+    String to,
+    String text,
+    String filePath, {
+    int ttl = 0,
+    String? replyToMessageId,
+  }) {
     if (_handle <= 0) {
       _lastSendError = 'Messenger is not ready';
       return false;
     }
-    final r = bridge.messengerSendFile(_handle, to, text, filePath, ttl);
+    final r = replyToMessageId == null
+        ? bridge.messengerSendFile(_handle, to, text, filePath, ttl)
+        : bridge.messengerSendMessageJson(
+            _handle,
+            jsonEncode({
+              'chat_id': to,
+              'text': text,
+              'files': [filePath],
+              'ttl_seconds': ttl,
+              'reply_parameters': {'message_id': replyToMessageId},
+            }),
+          );
     return _acceptSendResult(r);
   }
 

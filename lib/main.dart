@@ -26,6 +26,7 @@ import 'src/widgets/message_input_shortcuts.dart';
 import 'src/widgets/message_input_settings_tile.dart';
 import 'src/models/chat_folder.dart';
 import 'src/widgets/chat_folder_navigation.dart';
+import 'src/widgets/chat_folder_pages.dart';
 import 'src/widgets/chat_folders_screen.dart';
 import 'src/widgets/appearance_settings_panel.dart';
 import 'src/widgets/storage_settings_panel.dart';
@@ -598,14 +599,16 @@ class _HomeScreenState extends State<HomeScreen> {
   StreamSubscription<List<Peer>>? _peersSub;
   StreamSubscription<AppEvent>? _eventSub;
 
-  List<Peer> get _visiblePeers {
+  List<Peer> get _visiblePeers => _peersInFolder(_selectedFolder);
+
+  List<Peer> _peersInFolder(ChatFolder? folder) {
     final groupIds = _groups.map((group) => group.uid).toSet();
     final peers = _peers
         .where(
           (peer) =>
               !groupIds.contains(peer.displayLogin) &&
               _isChatVisible(peer.key) &&
-              _matchesFolder(peer.key, isGroup: false),
+              _matchesFolder(folder, peer.key, isGroup: false),
         )
         .toList();
     peers.sort((a, b) {
@@ -627,10 +630,11 @@ class _HomeScreenState extends State<HomeScreen> {
     return peers;
   }
 
-  List<GroupChat> get _visibleGroups {
+  List<GroupChat> _groupsInFolder(ChatFolder? folder) {
     final groups = _groups.where(
       (group) =>
-          _isChatVisible(group.uid) && _matchesFolder(group.uid, isGroup: true),
+          _isChatVisible(group.uid) &&
+          _matchesFolder(folder, group.uid, isGroup: true),
     );
     if (!_searching) return groups.toList();
 
@@ -652,8 +656,12 @@ class _HomeScreenState extends State<HomeScreen> {
     return null;
   }
 
-  bool _matchesFolder(String chatId, {required bool isGroup}) =>
-      _selectedFolder?.contains(
+  bool _matchesFolder(
+    ChatFolder? folder,
+    String chatId, {
+    required bool isGroup,
+  }) =>
+      folder?.contains(
         chatId,
         isGroup: isGroup,
         unread: widget.service.hasUnreadMessages(chatId),
@@ -888,6 +896,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final verticalFolders = useChatFolderRail(context);
+    final mobile =
+        theme.platform == TargetPlatform.android ||
+        theme.platform == TargetPlatform.iOS;
 
     return Scaffold(
       appBar: AppBar(
@@ -943,7 +954,17 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   if (!verticalFolders) _folderNavigation(vertical: false),
-                  Expanded(child: _combinedList(theme, colorScheme)),
+                  Expanded(
+                    child: mobile
+                        ? ChatFolderPages(
+                            folders: widget.service.chatFolders.folders,
+                            selectedId: _selectedFolderId,
+                            onSelected: _selectFolder,
+                            itemBuilder: (_, folder) =>
+                                _combinedList(theme, colorScheme, folder),
+                          )
+                        : _combinedList(theme, colorScheme, _selectedFolder),
+                  ),
                 ],
               ),
             ),
@@ -966,15 +987,19 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _combinedList(ThemeData theme, ColorScheme colorScheme) {
-    final peers = _visiblePeers;
-    final groups = _visibleGroups;
+  Widget _combinedList(
+    ThemeData theme,
+    ColorScheme colorScheme,
+    ChatFolder? folder,
+  ) {
+    final peers = _peersInFolder(folder);
+    final groups = _groupsInFolder(folder);
     if (groups.isEmpty && peers.isEmpty) {
       return _emptyState(
         _searching ? Icons.search_off : Icons.chat_bubble_outline,
         _searching
             ? 'No peers or groups found'
-            : _selectedFolderId != null
+            : folder != null
             ? 'No chats in this folder'
             : 'No conversations yet',
       );
@@ -983,6 +1008,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView(
+        key: PageStorageKey('chat-list:${folder?.id ?? 'all'}'),
         padding: const EdgeInsets.only(bottom: 80),
         children: [
           if (groups.isNotEmpty) ...[

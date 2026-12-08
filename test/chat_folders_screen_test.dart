@@ -5,6 +5,7 @@ import 'package:huginn_messenger/huginn_messenger.dart';
 import 'package:huginn_messenger/main.dart';
 import 'package:huginn_messenger/src/models/chat_folder.dart';
 import 'package:huginn_messenger/src/services/chat_folder_library.dart';
+import 'package:huginn_messenger/src/widgets/chat_folder_navigation.dart';
 import 'package:huginn_messenger/src/widgets/chat_folders_screen.dart';
 
 import 'support/memory_chat_folder_store.dart';
@@ -63,6 +64,167 @@ void main() {
   Finder folder(String id) => find.byKey(ValueKey('chat-folder:$id'));
   Finder chat(String id) => find.byKey(ValueKey(id));
 
+  String? selectedFolder(WidgetTester tester) => tester
+      .widget<ChatFolderNavigation>(find.byType(ChatFolderNavigation))
+      .selectedId;
+
+  Future<void> swipeFolder(WidgetTester tester, {bool next = true}) async {
+    final pages = find.byKey(const ValueKey('chat-folder-pages'));
+    await tester.timedDrag(
+      pages,
+      Offset(tester.getSize(pages).width * (next ? -0.7 : 0.7), 0),
+      const Duration(milliseconds: 400),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+    for (final size in [const Size(390, 844), const Size(844, 390)]) {
+      testWidgets(
+        '$platform at $size swipes through folders including empty ones',
+        (tester) async {
+          await library.saveFolder(name: 'Work', chatIds: ['Alice']);
+          await library.saveFolder(name: 'Empty');
+          await library.saveFolder(name: 'Social', chatIds: ['group']);
+          final ids = library.folders.map((folder) => folder.id).toList();
+          await showHome(tester, platform: platform, size: size);
+
+          await swipeFolder(tester, next: false);
+          expect(selectedFolder(tester), isNull);
+          await swipeFolder(tester);
+          expect(selectedFolder(tester), ids[0]);
+          expect(chat('Alice'), findsOneWidget);
+          expect(chat('Bob'), findsNothing);
+          expect(chat('group'), findsNothing);
+          await swipeFolder(tester);
+          expect(selectedFolder(tester), ids[1]);
+          expect(find.text('No chats in this folder'), findsOneWidget);
+          await swipeFolder(tester);
+          expect(selectedFolder(tester), ids[2]);
+          expect(chat('group'), findsOneWidget);
+          expect(chat('Alice'), findsNothing);
+          await swipeFolder(tester);
+          expect(selectedFolder(tester), ids[2]);
+          for (final id in [ids[1], ids[0], null]) {
+            await swipeFolder(tester, next: false);
+            expect(selectedFolder(tester), id);
+          }
+          expect(chat('Alice'), findsOneWidget);
+          expect(chat('Bob'), findsOneWidget);
+          expect(find.byType(ChatScreen), findsNothing);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  }
+
+  testWidgets(
+    'drag follows the finger through selection changes and can reverse',
+    (tester) async {
+      await library.saveFolder(name: 'Work', chatIds: ['Alice']);
+      final id = library.folders.single.id;
+      await showHome(tester);
+      final pages = find.byKey(const ValueKey('chat-folder-pages'));
+      final width = tester.getSize(pages).width;
+      final gesture = await tester.startGesture(tester.getCenter(pages));
+      await gesture.moveBy(const Offset(-20, 0));
+      await tester.pump();
+      await gesture.moveBy(Offset(-width * 0.65, 0));
+      await tester.pump();
+      await tester.pump();
+      expect(selectedFolder(tester), id);
+      expect(
+        tester.widget<PageView>(pages).controller!.page,
+        inExclusiveRange(0.5, 1),
+      );
+      await gesture.moveBy(Offset(width * 0.5, 0));
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(selectedFolder(tester), isNull);
+      expect(chat('Alice'), findsOneWidget);
+      expect(chat('Bob'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('short horizontal drags and vertical scrolling keep the folder', (
+    tester,
+  ) async {
+    service.peerList.addAll(
+      List.generate(30, (index) => Peer(login: 'Peer $index')),
+    );
+    await library.saveFolder(
+      name: 'Work',
+      chatIds: service.peerList.map((peer) => peer.key),
+    );
+    await library.saveFolder(name: 'Empty');
+    final id = library.folders.first.id;
+    await showHome(tester);
+    await tester.tap(folder(id));
+    await tester.pumpAndSettle();
+    final pages = find.byKey(const ValueKey('chat-folder-pages'));
+    await tester.drag(pages, const Offset(-35, 0));
+    await tester.pumpAndSettle();
+    expect(selectedFolder(tester), id);
+    await tester.drag(find.byType(ListView), const Offset(15, -350));
+    await tester.pumpAndSettle();
+    expect(selectedFolder(tester), id);
+    double scrollOffset() => tester
+        .state<ScrollableState>(
+          find.descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .position
+        .pixels;
+    final offset = scrollOffset();
+    expect(offset, greaterThan(0));
+    await swipeFolder(tester);
+    await swipeFolder(tester, next: false);
+    expect(selectedFolder(tester), id);
+    expect(scrollOffset(), closeTo(offset, 0.1));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'swiping stays synchronized with taps, folder order and deletion',
+    (tester) async {
+      await library.saveFolder(name: 'Alice', chatIds: ['Alice']);
+      await library.saveFolder(name: 'Bob', chatIds: ['Bob']);
+      final alice = library.folders.first.id;
+      final bob = library.folders.last.id;
+      await showHome(tester);
+      await tester.ensureVisible(folder(bob));
+      await tester.tap(folder(bob));
+      await tester.pumpAndSettle();
+      expect(chat('Bob'), findsOneWidget);
+      await swipeFolder(tester, next: false);
+      expect(selectedFolder(tester), alice);
+      expect(chat('Alice'), findsOneWidget);
+      await library.reorder([bob, alice]);
+      await tester.pumpAndSettle();
+      expect(selectedFolder(tester), alice);
+      expect(chat('Alice'), findsOneWidget);
+      await swipeFolder(tester, next: false);
+      expect(selectedFolder(tester), bob);
+      expect(chat('Bob'), findsOneWidget);
+      await library.delete(bob);
+      await tester.pumpAndSettle();
+      expect(selectedFolder(tester), isNull);
+      await swipeFolder(tester);
+      expect(selectedFolder(tester), alice);
+      await library.delete(alice);
+      await tester.pumpAndSettle();
+      await swipeFolder(tester);
+      expect(selectedFolder(tester), isNull);
+      expect(chat('Alice'), findsOneWidget);
+      expect(chat('Bob'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'phone tabs become a left rail on rotation and preserve selection',
     (tester) async {
@@ -115,6 +277,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(chat('Bob'), findsOneWidget);
       expect(chat('Alice'), findsNothing);
+      expect(find.byType(PageView), findsNothing);
+      await tester.drag(find.byType(ListView), const Offset(300, 0));
+      await tester.pumpAndSettle();
+      expect(selectedFolder(tester), library.folders.single.id);
       expect(tester.takeException(), isNull);
     });
   }

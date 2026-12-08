@@ -10,6 +10,7 @@ import '../models/config.dart';
 import '../models/muninn_ice_config.dart';
 import '../models/app_event.dart';
 import '../models/group_chat.dart';
+import '../models/saved_messages.dart';
 import '../models/file_download.dart';
 import '../models/file_storage.dart';
 import '../ffi/messenger_bridge.dart' as bridge;
@@ -100,6 +101,8 @@ class MessengerService {
   String? get currentUserId => _currentUserId;
   String? get currentUsername => _currentUsername;
   String? get lastSendError => _lastSendError;
+  String get savedMessagesName =>
+      appearanceSettings.text('Saved Messages', 'Избранное');
   MuninnConnectionState get muninnConnectionState => _muninnConnectionState;
   Stream<AppEvent> get events => _eventCtrl.stream;
   Stream<List<Peer>> get peersStream => _peersCtrl.stream;
@@ -133,6 +136,7 @@ class MessengerService {
   }
 
   bool deleteChat(String chatId) {
+    if (chatId == savedMessagesChatId) return false;
     if (_handle <= 0 || chatId.isEmpty) return false;
     try {
       final result =
@@ -879,6 +883,7 @@ class MessengerService {
   void markMessageUnread(ChatMessage message) {
     final username = currentUsername;
     if (message.chatId.isEmpty ||
+        message.chatId == savedMessagesChatId ||
         message.from.isEmpty ||
         message.from == currentUserId ||
         message.from == username ||

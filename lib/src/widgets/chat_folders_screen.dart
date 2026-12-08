@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/chat_folder.dart';
+import '../models/saved_messages.dart';
 import '../services/chat_folder_library.dart';
 import '../services/messenger_service.dart';
 import 'chat_folder_navigation.dart';
@@ -17,6 +18,11 @@ List<_ChatChoice> _chatChoices(MessengerService service) {
   final groups = service.getGroups();
   final groupIds = groups.map((group) => group.uid).toSet();
   final choices = <String, _ChatChoice>{
+    savedMessagesChatId: _ChatChoice(
+      savedMessagesChatId,
+      service.savedMessagesName,
+      false,
+    ),
     for (final peer in service.peers)
       if (!hidden.contains(peer.key) && !groupIds.contains(peer.displayLogin))
         peer.key: _ChatChoice(peer.key, peer.displayLogin, false),

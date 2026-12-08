@@ -780,6 +780,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _loadMessagePreviews({bool refresh = false}) async {
     final peerIds = {
+      savedMessagesChatId,
       ..._visiblePeers.map((peer) => peer.key),
       if (refresh) ..._loadedMessagePreviews,
     };
@@ -994,7 +995,13 @@ class _HomeScreenState extends State<HomeScreen> {
   ) {
     final peers = _peersInFolder(folder);
     final groups = _groupsInFolder(folder);
-    if (groups.isEmpty && peers.isEmpty) {
+    final showSaved =
+        _matchesFolder(folder, savedMessagesChatId, isGroup: false) &&
+        (!_searching ||
+            widget.service.savedMessagesName.toLowerCase().contains(
+              _searchCtrl.text.trim().toLowerCase(),
+            ));
+    if (!showSaved && groups.isEmpty && peers.isEmpty) {
       return _emptyState(
         _searching ? Icons.search_off : Icons.chat_bubble_outline,
         _searching
@@ -1011,6 +1018,7 @@ class _HomeScreenState extends State<HomeScreen> {
         key: PageStorageKey('chat-list:${folder?.id ?? 'all'}'),
         padding: const EdgeInsets.only(bottom: 80),
         children: [
+          if (showSaved) _savedMessagesTile(),
           if (groups.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -1084,6 +1092,45 @@ class _HomeScreenState extends State<HomeScreen> {
             ...peers.map((p) => _peerTile(p, theme)),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _savedMessagesTile() {
+    final name = widget.service.savedMessagesName;
+    final lastMessage = _lastMessages[savedMessagesChatId];
+    return _chatContextMenu(
+      chatId: savedMessagesChatId,
+      name: name,
+      child: ListTile(
+        key: const ValueKey(savedMessagesChatId),
+        leading: CircleAvatar(
+          backgroundColor: Theme.of(context).colorScheme.primary,
+          child: Icon(
+            Icons.bookmark,
+            color: Theme.of(context).colorScheme.onPrimary,
+          ),
+        ),
+        title: Text(name),
+        subtitle: Text(
+          lastMessage?.preview ??
+              widget.service.appearanceSettings.text(
+                'Notes and files for yourself',
+                'Заметки и файлы для себя',
+              ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => ChatScreen(
+              service: widget.service,
+              peerId: savedMessagesChatId,
+              peerName: name,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1268,19 +1315,20 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
         ),
-        PopupMenuItem(
-          value: 'delete',
-          child: Row(
-            children: [
-              Icon(
-                Icons.delete_outline,
-                color: Theme.of(context).colorScheme.error,
-              ),
-              const SizedBox(width: 12),
-              const Text('Delete chat'),
-            ],
+        if (chatId != savedMessagesChatId)
+          PopupMenuItem(
+            value: 'delete',
+            child: Row(
+              children: [
+                Icon(
+                  Icons.delete_outline,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+                const SizedBox(width: 12),
+                const Text('Delete chat'),
+              ],
+            ),
           ),
-        ),
       ],
     );
     if (!mounted) return;
@@ -1698,6 +1746,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         : refreshedPeers;
     final groupIds = groups.map((group) => group.uid).toSet();
     final targets = <_ForwardTarget>[
+      _ForwardTarget(
+        id: savedMessagesChatId,
+        name: widget.service.savedMessagesName,
+        isGroup: false,
+      ),
       ...groups.map(
         (group) =>
             _ForwardTarget(id: group.uid, name: group.name, isGroup: true),
@@ -1750,7 +1803,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       return ListTile(
                         leading: CircleAvatar(
                           child: Icon(
-                            target.isGroup ? Icons.group : Icons.person,
+                            target.id == savedMessagesChatId
+                                ? Icons.bookmark
+                                : target.isGroup
+                                ? Icons.group
+                                : Icons.person,
                           ),
                         ),
                         title: Text(target.name),

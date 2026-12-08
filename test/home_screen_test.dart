@@ -105,6 +105,7 @@ ChatMessage _message(
 List<String> _peerOrder(WidgetTester tester) => tester
     .widgetList<ListTile>(find.byType(ListTile))
     .map((tile) => (tile.key! as ValueKey<String>).value)
+    .where((id) => id != savedMessagesChatId)
     .toList();
 
 void main() {
@@ -428,7 +429,7 @@ void main() {
     service.searchResults = [alice];
     service.hiddenChats.add(alice.key);
     await showHome(tester);
-    expect(find.text('No conversations yet'), findsOneWidget);
+    expect(find.byKey(const ValueKey(savedMessagesChatId)), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Alice');
     await tester.pumpAndSettle();
     expect(find.byKey(ValueKey(alice.key)), findsOneWidget);
@@ -438,7 +439,7 @@ void main() {
     expect(find.byKey(ValueKey(alice.key)), findsNothing);
     await tester.enterText(find.byType(TextField), '');
     await tester.pumpAndSettle();
-    expect(find.text('No conversations yet'), findsOneWidget);
+    expect(find.byKey(const ValueKey(savedMessagesChatId)), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Alice');
     await tester.pumpAndSettle();
     expect(find.byKey(ValueKey(alice.key)), findsOneWidget);
@@ -500,7 +501,7 @@ void main() {
     expect(find.text('Previous day'), findsOneWidget);
     expect(find.text('No messages yet'), findsNWidgets(2));
     expect(service.peerList.first, charlie);
-    expect(service.historyRequests, hasLength(5));
+    expect(service.historyRequests, hasLength(6));
     expect(
       service.historyRequests.every((r) => r.limit == 1 && r.offset == 0),
       isTrue,
@@ -582,7 +583,7 @@ void main() {
     expect(find.text('Incoming'), findsOneWidget);
     expect(find.text('Delayed'), findsNothing);
     expect(find.text('Group message'), findsNothing);
-    expect(service.historyRequests, hasLength(2));
+    expect(service.historyRequests, hasLength(3));
   });
 
   testWidgets('a pending history read cannot overwrite a newer event', (
@@ -627,7 +628,7 @@ void main() {
     service.refreshPeers();
     await tester.pumpAndSettle();
     expect(_peerOrder(tester), [bob.key, alice.key]);
-    expect(service.historyRequests, hasLength(2));
+    expect(service.historyRequests, hasLength(3));
   });
 
   testWidgets('search results load previews and continue receiving updates', (

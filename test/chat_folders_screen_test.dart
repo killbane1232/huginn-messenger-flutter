@@ -68,6 +68,18 @@ void main() {
       .widget<ChatFolderNavigation>(find.byType(ChatFolderNavigation))
       .selectedId;
 
+  Future<void> revealChat(WidgetTester tester, String id) =>
+      tester.scrollUntilVisible(
+        chat(id),
+        80,
+        scrollable: find.descendant(
+          of: find.byKey(
+            PageStorageKey('chat-list:${selectedFolder(tester) ?? 'all'}'),
+          ),
+          matching: find.byType(Scrollable),
+        ),
+      );
+
   Future<void> swipeFolder(WidgetTester tester, {bool next = true}) async {
     final pages = find.byKey(const ValueKey('chat-folder-pages'));
     await tester.timedDrag(
@@ -110,6 +122,7 @@ void main() {
             expect(selectedFolder(tester), id);
           }
           expect(chat('Alice'), findsOneWidget);
+          await revealChat(tester, 'Bob');
           expect(chat('Bob'), findsOneWidget);
           expect(find.byType(ChatScreen), findsNothing);
           expect(tester.takeException(), isNull);
@@ -143,6 +156,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(selectedFolder(tester), isNull);
       expect(chat('Alice'), findsOneWidget);
+      await revealChat(tester, 'Bob');
       expect(chat('Bob'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -199,6 +213,7 @@ void main() {
       await tester.ensureVisible(folder(bob));
       await tester.tap(folder(bob));
       await tester.pumpAndSettle();
+      await revealChat(tester, 'Bob');
       expect(chat('Bob'), findsOneWidget);
       await swipeFolder(tester, next: false);
       expect(selectedFolder(tester), alice);
@@ -209,6 +224,7 @@ void main() {
       expect(chat('Alice'), findsOneWidget);
       await swipeFolder(tester, next: false);
       expect(selectedFolder(tester), bob);
+      await revealChat(tester, 'Bob');
       expect(chat('Bob'), findsOneWidget);
       await library.delete(bob);
       await tester.pumpAndSettle();
@@ -220,6 +236,7 @@ void main() {
       await swipeFolder(tester);
       expect(selectedFolder(tester), isNull);
       expect(chat('Alice'), findsOneWidget);
+      await revealChat(tester, 'Bob');
       expect(chat('Bob'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -254,6 +271,7 @@ void main() {
       expect(chat('Bob'), findsNothing);
       await tester.tap(folder('all'));
       await tester.pumpAndSettle();
+      await revealChat(tester, 'Bob');
       expect(chat('Bob'), findsOneWidget);
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
@@ -275,6 +293,7 @@ void main() {
       expect(find.byKey(const ValueKey('chat-folder-rail')), findsOneWidget);
       await tester.tap(folder(library.folders.single.id));
       await tester.pumpAndSettle();
+      await revealChat(tester, 'Bob');
       expect(chat('Bob'), findsOneWidget);
       expect(chat('Alice'), findsNothing);
       expect(find.byType(PageView), findsNothing);

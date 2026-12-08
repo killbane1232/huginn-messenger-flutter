@@ -17,6 +17,7 @@ import 'src/services/notification_service.dart';
 import 'src/widgets/downloads_screen.dart';
 import 'src/widgets/app_updates_section.dart';
 import 'src/widgets/sticker_picker.dart';
+import 'src/widgets/inline_keyboard.dart';
 import 'src/widgets/muninn_ice_dialog.dart';
 import 'src/widgets/muninn_connection_indicator.dart';
 import 'src/widgets/chat_date_separator.dart';
@@ -805,6 +806,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _rememberLastMessage(String chatId, ChatMessage message) {
     final previous = _lastMessages[chatId];
+    if (previous != null &&
+        message.msgId.isNotEmpty &&
+        previous.msgId == message.msgId &&
+        !message.shouldReplace(previous)) {
+      return;
+    }
     // Delayed delivery or a history read must not replace a newer live event.
     if (previous != null && message.timestamp.isBefore(previous.timestamp)) {
       return;
@@ -1527,7 +1534,7 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-enum _MessageAction { reply, forward, copy, createSticker, delete, retry }
+enum _MessageAction { edit, reply, forward, copy, createSticker, delete, retry }
 
 class _ForwardTarget {
   final String id;
@@ -1546,6 +1553,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final _msgFocus = FocusNode();
   final _scrollCtrl = ScrollController(keepScrollOffset: false);
   List<ChatMessage> _msgs = [];
+  final _pendingMessageEdits = <String, ChatMessage>{};
   bool _loading = true;
   bool _loadingMore = false;
   bool _allLoaded = false;
@@ -1881,6 +1889,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         Offset.zero & overlay.size,
       ),
       items: [
+        if (message.from == widget.service.currentUsername &&
+            !message.isHidden &&
+            message.msgId.isNotEmpty)
+          const PopupMenuItem(
+            value: _MessageAction.edit,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.edit_outlined),
+              title: Text('Редактировать'),
+            ),
+          ),
         if (body.trim().isNotEmpty)
           const PopupMenuItem(
             value: _MessageAction.copy,
@@ -1938,6 +1957,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
     if (!mounted) return;
     switch (action) {
+      case _MessageAction.edit:
+        await _editMessage(message);
       case _MessageAction.reply:
         _startReply(message);
       case _MessageAction.forward:
@@ -1977,6 +1998,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       case null:
         break;
     }
+  }
+
+  Future<void> _editMessage(ChatMessage message) async {
+    final updated = await showDialog<ChatMessage>(
+      context: context,
+      builder: (context) =>
+          _MessageEditDialog(service: widget.service, message: message),
+    );
+    if (mounted && updated != null) _appendMessage(updated, edited: true);
   }
 
   void _showStickers() {
@@ -2110,7 +2140,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         return;
       }
       if (msg.chatId != widget.peerId) return;
-      _appendMessage(msg);
+      _appendMessage(msg, edited: e.edited);
     } else if (e is FileReadyEvent &&
         _msgs.any(
           (message) => message.files.any((file) => file.fileId == e.fileId),
@@ -2119,16 +2149,29 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _appendMessage(ChatMessage message) {
-    if (!mounted || _deletedMessageIds.contains(message.msgId)) return;
+  void _appendMessage(ChatMessage message, {bool edited = false}) {
+    if (!mounted ||
+        message.isHidden ||
+        _deletedMessageIds.contains(message.msgId)) {
+      return;
+    }
     _markReadIfVisible();
     final existing = message.msgId.isEmpty
         ? -1
         : _msgs.indexWhere((item) => item.msgId == message.msgId);
     if (existing >= 0) {
       // A delayed failure event must not undo a successful retry.
-      if (_msgs[existing].sendFailed && !message.sendFailed) {
+      if (message.shouldReplace(_msgs[existing])) {
         setState(() => _msgs[existing] = message);
+      }
+      return;
+    }
+    if (edited) {
+      if (_loading || _loadingMore) {
+        final pending = _pendingMessageEdits[message.msgId];
+        if (pending == null || message.shouldReplace(pending)) {
+          _pendingMessageEdits[message.msgId] = message;
+        }
       }
       return;
     }
@@ -2174,6 +2217,31 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _mergeHistory(List<ChatMessage> history) {
+    final byId = <String, ChatMessage>{};
+    final legacy = <ChatMessage>[];
+    for (final message in [...history, ..._msgs]) {
+      if (message.isHidden || _deletedMessageIds.contains(message.msgId)) {
+        continue;
+      }
+      if (message.msgId.isEmpty) {
+        legacy.add(message);
+        continue;
+      }
+      final pending = _pendingMessageEdits[message.msgId];
+      final candidate = pending != null && pending.shouldReplace(message)
+          ? pending
+          : message;
+      final existing = byId[message.msgId];
+      if (existing == null || candidate.shouldReplace(existing)) {
+        byId[message.msgId] = candidate;
+      }
+    }
+    _pendingMessageEdits.clear();
+    _msgs = [...legacy, ...byId.values]
+      ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+  }
+
   Future<void> _loadInitial() async {
     setState(() => _loading = true);
     final msgs = await widget.service.getMessagesPaginated(
@@ -2183,8 +2251,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
     if (!mounted) return;
     setState(() {
-      _msgs = msgs;
-      _loadedOlderCount = msgs.length;
+      _mergeHistory(msgs);
+      _loadedOlderCount = _msgs.length;
       _allLoaded = msgs.length < _pageSize;
       _loading = false;
     });
@@ -2202,10 +2270,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
     if (!mounted) return;
     setState(() {
-      if (olderMsgs.isNotEmpty) {
-        _msgs = [...olderMsgs, ..._msgs];
-        _loadedOlderCount += olderMsgs.length;
-      }
+      _mergeHistory(olderMsgs);
+      _loadedOlderCount = _msgs.length;
       if (olderMsgs.length < _pageSize) {
         _allLoaded = true;
       }
@@ -2531,7 +2597,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         ),
                       const SizedBox(height: 4),
                       Text(
-                        _formatTime(m.timestamp),
+                        '${m.editedAt != null ? 'edited · ' : ''}${_formatTime(m.timestamp)}',
                         style: TextStyle(
                           fontSize: 10,
                           color: own
@@ -2546,6 +2612,32 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               if (own) const SizedBox(width: 8),
             ],
           ),
+          if (m.replyMarkup case final markup?)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: SizedBox(
+                width: MediaQuery.sizeOf(context).width * 0.72,
+                child: InlineKeyboard(
+                  markup: markup,
+                  enabled: !own && !m.sendFailed && m.msgId.isNotEmpty,
+                  onPressed: (row, column) {
+                    if (!widget.service.sendCallback(
+                      m.msgId,
+                      row,
+                      column,
+                      expectedRevision: m.revision,
+                      expectedRevisionId: m.revisionId,
+                    )) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Не удалось отправить нажатие кнопки'),
+                        ),
+                      );
+                    }
+                  },
+                ),
+              ),
+            ),
           if (m.sendFailed)
             Padding(
               padding: const EdgeInsets.only(top: 3, right: 12, bottom: 2),
@@ -3629,4 +3721,69 @@ class _ReloginQrScannerScreenState extends State<_ReloginQrScannerScreen> {
       ),
     );
   }
+}
+
+class _MessageEditDialog extends StatefulWidget {
+  final MessengerService service;
+  final ChatMessage message;
+  const _MessageEditDialog({required this.service, required this.message});
+  @override
+  State<_MessageEditDialog> createState() => _MessageEditDialogState();
+}
+
+class _MessageEditDialogState extends State<_MessageEditDialog> {
+  late final _controller = TextEditingController(text: widget.message.text);
+  String? _error;
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Редактировать сообщение'),
+    content: SizedBox(
+      width: 480,
+      child: TextField(
+        controller: _controller,
+        autofocus: true,
+        minLines: 3,
+        maxLines: 10,
+        decoration: InputDecoration(
+          labelText: 'Текст сообщения',
+          errorText: _error,
+          errorMaxLines: 3,
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Отмена'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (_controller.text == widget.message.text) {
+            Navigator.pop(context);
+            return;
+          }
+          final updated = widget.service.editMessage(
+            widget.message,
+            _controller.text,
+          );
+          if (updated != null) {
+            Navigator.pop(context, updated);
+          } else {
+            setState(
+              () => _error =
+                  widget.service.lastSendError ??
+                  'Не удалось изменить сообщение',
+            );
+          }
+        },
+        child: const Text('Сохранить'),
+      ),
+    ],
+  );
 }

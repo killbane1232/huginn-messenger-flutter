@@ -117,6 +117,12 @@ final _getMessagesPaginated = _lib
     .lookupFunction<_ThreeIntStrNative, _ThreeIntStrDart>(
       'messenger_get_messages_paginated',
     );
+final _editMessage = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
+  'messenger_edit_message',
+);
+final _sendCallback = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
+  'messenger_send_callback_json',
+);
 final _sendMessage = _lib.lookupFunction<_SendNative, _SendDart>(
   'messenger_send_message',
 );
@@ -461,6 +467,24 @@ String messengerAckNotification(int handle, String id) {
   final value = id.toNativeUtf8();
   try {
     return _readAndFree(_ackNotification(handle, value));
+  } finally {
+    calloc.free(value);
+  }
+}
+
+String messengerSendCallback(int handle, String request) {
+  final value = request.toNativeUtf8();
+  try {
+    return _readAndFree(_sendCallback(handle, value));
+  } finally {
+    calloc.free(value);
+  }
+}
+
+String messengerEditMessage(int handle, String request) {
+  final value = request.toNativeUtf8();
+  try {
+    return _readAndFree(_editMessage(handle, value));
   } finally {
     calloc.free(value);
   }

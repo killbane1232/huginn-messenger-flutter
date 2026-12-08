@@ -20,7 +20,9 @@ class MuninnConnectionEvent extends AppEvent {
 
 class MessageEvent extends AppEvent {
   final ChatMessage message;
-  MessageEvent(this.message) : super('message');
+  final bool edited;
+  MessageEvent(this.message, {this.edited = false})
+    : super(edited ? 'message_edited' : 'message');
 }
 
 class ChatReadStateChangedEvent extends AppEvent {

@@ -159,11 +159,19 @@ void main() {
     expect((await service.getMessages(bot.key)).single.msgId, 'menu');
     expect(service.messagePreviews[bot.key]!.msgId, 'menu');
     expect(service.hasUnreadMessages(bot.key), isFalse);
-    expect(service.sendMessage(bot.key, 'original outgoing'), isTrue);
+    expect(
+      service.sendMessage(
+        bot.key,
+        'original outgoing',
+        replyToMessageId: 'menu',
+      ),
+      isTrue,
+    );
     final outgoing = (await service.getMessages(
       bot.key,
     )).firstWhere((m) => m.from == 'player');
     final edited = service.editMessage(outgoing, 'first edit');
+    expect(outgoing.replyToMessageId, 'menu');
     expect(edited, isNotNull);
     expect(edited!.revision, 1);
     expect(edited.msgId, outgoing.msgId);
@@ -182,6 +190,18 @@ void main() {
     expect(restored.revision, 2);
     expect(restored.revisionId, newest.revisionId);
     expect(restored.timestamp, outgoing.timestamp);
+    expect(restored.replyToMessageId, 'menu');
+    final attachment = File('${directory.path}/reply.txt');
+    await attachment.writeAsString('reply attachment');
+    expect(
+      service.sendFile(bot.key, '', attachment.path, replyToMessageId: 'menu'),
+      isTrue,
+    );
+    final fileReply = (await service.getMessages(
+      bot.key,
+    )).firstWhere((m) => m.files.isNotEmpty);
+    expect(fileReply.replyToMessageId, 'menu');
+    expect(fileReply.isHidden, isFalse);
     expect(service.hasUnreadMessages(bot.key), isFalse);
   }, skip: Platform.environment['HUGINN_NATIVE_TESTS'] != '1');
 }

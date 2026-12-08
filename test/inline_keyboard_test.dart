@@ -53,8 +53,12 @@ class ButtonService extends MessengerService {
   }
 
   @override
-  bool sendMessage(String to, String text, {int ttl = 0}) =>
-      throw StateError('Button sent a visible text message');
+  bool sendMessage(
+    String to,
+    String text, {
+    int ttl = 0,
+    String? replyToMessageId,
+  }) => throw StateError('Button sent a visible text message');
   @override
   void dispose() {
     updates.close();

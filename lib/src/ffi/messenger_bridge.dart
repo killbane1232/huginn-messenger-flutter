@@ -491,3 +491,18 @@ String messengerEditMessage(int handle, String request) {
     calloc.free(value);
   }
 }
+
+final _setPeerName = _lib.lookupFunction<_ThreeStrNative, _ThreeStrDart>(
+  'messenger_set_peer_name',
+);
+
+String messengerSetPeerName(int handle, String peerKey, String name) {
+  final keyPtr = peerKey.toNativeUtf8();
+  final namePtr = name.toNativeUtf8();
+  try {
+    return _readAndFree(_setPeerName(handle, keyPtr, namePtr));
+  } finally {
+    calloc.free(keyPtr);
+    calloc.free(namePtr);
+  }
+}

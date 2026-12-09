@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import '../models/rns_settings.dart';
 import '../services/rns_search_cancellation.dart';
+import '../services/rns_settings_transfer.dart';
 
 class RnsSetupScreen extends StatefulWidget {
   const RnsSetupScreen({
@@ -31,9 +32,13 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
     text: '${widget.initial?.port ?? 4242}',
   );
   late String? _error = widget.initialError;
+  String? _notice;
   bool _busy = false;
+  bool _transferring = false;
+  bool get _locked => _busy || _transferring;
   bool _cancelling = false;
   late RnsInterfaceMode _mode = widget.initial?.mode ?? RnsInterfaceMode.auto;
+  late RnsSettings? _loadedSettings = widget.initial;
 
   @override
   void dispose() {
@@ -43,21 +48,80 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
     super.dispose();
   }
 
-  Future<void> _connect() async {
-    final settings = RnsSettings(
+  RnsSettings _settingsFromForm() {
+    final cachedNode = _mode.usesPublic && _mode == _loadedSettings?.mode
+        ? _loadedSettings
+        : null;
+    return RnsSettings(
       mode: _mode,
       destination: _destination.text.trim(),
-      host: _mode.usesPublic
-          ? (_mode == widget.initial?.mode ? widget.initial!.host : '')
-          : _host.text.trim(),
-      nodeName: _mode == widget.initial?.mode
-          ? widget.initial?.nodeName ?? ''
-          : '',
-      nodeLatencyMs: _mode == widget.initial?.mode
-          ? widget.initial?.nodeLatencyMs
-          : null,
-      port: int.tryParse(_port.text.trim()) ?? 0,
+      host: _mode.usesPublic ? cachedNode?.host ?? '' : _host.text.trim(),
+      nodeName: cachedNode?.nodeName ?? '',
+      nodeLatencyMs: cachedNode?.nodeLatencyMs,
+      port: _mode.usesPublic
+          ? cachedNode?.port ?? 4242
+          : int.tryParse(_port.text.trim()) ?? 0,
     );
+  }
+
+  Future<void> _importConfig() async {
+    setState(() {
+      _transferring = true;
+      _notice = null;
+    });
+    try {
+      final settings = await RnsSettingsTransfer.importSettings();
+      if (!mounted || settings == null) return;
+      setState(() {
+        _loadedSettings = settings;
+        _destination.text = settings.address;
+        _host.text = settings.host;
+        _port.text = '${settings.port}';
+        _mode = settings.mode;
+        _error = null;
+        _notice = 'RNS config imported. Review the settings and press Connect.';
+      });
+    } on FormatException catch (error) {
+      if (mounted) setState(() => _error = 'Import failed. ${error.message}');
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Could not import the RNS config. Try selecting the file again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _transferring = false);
+    }
+  }
+
+  Future<void> _exportConfig() async {
+    final settings = _settingsFromForm();
+    setState(() {
+      _notice = null;
+      _error = settings.validationError;
+    });
+    if (_error != null) return;
+    setState(() => _transferring = true);
+    try {
+      final saved = await RnsSettingsTransfer.exportSettings(settings);
+      if (mounted && saved) {
+        setState(() => _notice = 'RNS config exported.');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Could not export the RNS config. Try saving the file again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _transferring = false);
+    }
+  }
+
+  Future<void> _connect() async {
+    final settings = _settingsFromForm();
     setState(() => _error = settings.validationError);
     if (_error != null) return;
     setState(() => _busy = true);
@@ -84,7 +148,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !_busy,
+    canPop: !_locked,
     child: Scaffold(
       appBar: AppBar(title: const Text('Huginn Messenger')),
       body: Center(
@@ -102,10 +166,31 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
               const Text(
                 'Enter the RNS destination of Muninn and choose how to join Reticulum.',
               ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _locked ? null : _importConfig,
+                    icon: const Icon(Icons.file_upload_outlined),
+                    label: const Text('Import config'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _locked ? null : _exportConfig,
+                    icon: const Icon(Icons.file_download_outlined),
+                    label: const Text('Export config'),
+                  ),
+                ],
+              ),
+              if (_notice != null) ...[
+                const SizedBox(height: 12),
+                Text(_notice!),
+              ],
               const SizedBox(height: 24),
               TextField(
                 controller: _destination,
-                enabled: !_busy,
+                enabled: !_locked,
                 autocorrect: false,
                 decoration: const InputDecoration(
                   labelText: 'Muninn destination',
@@ -115,6 +200,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<RnsInterfaceMode>(
+                key: ValueKey(_mode),
                 initialValue: _mode,
                 isExpanded: true,
                 decoration: const InputDecoration(
@@ -125,7 +211,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                   for (final mode in RnsInterfaceMode.values)
                     DropdownMenuItem(value: mode, child: Text(mode.label)),
                 ],
-                onChanged: _busy
+                onChanged: _locked
                     ? null
                     : (value) => setState(() {
                         _mode = value!;
@@ -151,12 +237,12 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                 const Text(
                   'Muninn must also be reachable in the wider RNS network. A public node does not replace your Muninn server.',
                 ),
-                if (widget.initial?.usesPublic == true &&
-                    widget.initial!.host.isNotEmpty)
+                if (_loadedSettings?.mode == _mode &&
+                    _loadedSettings!.host.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: Text(
-                      'Last selected: ${widget.initial!.nodeName} · ${widget.initial!.host}:${widget.initial!.port}',
+                      'Last selected: ${_loadedSettings!.nodeName} · ${_loadedSettings!.host}:${_loadedSettings!.port}',
                     ),
                   ),
               ],
@@ -164,7 +250,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                 const SizedBox(height: 16),
                 TextField(
                   controller: _host,
-                  enabled: !_busy,
+                  enabled: !_locked,
                   autocorrect: false,
                   decoration: const InputDecoration(
                     labelText: 'TCP node host',
@@ -178,7 +264,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                 const SizedBox(height: 16),
                 TextField(
                   controller: _port,
-                  enabled: !_busy,
+                  enabled: !_locked,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(
                     labelText: 'TCP node port',
@@ -195,7 +281,7 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
               ],
               const SizedBox(height: 24),
               FilledButton(
-                onPressed: _busy ? null : _connect,
+                onPressed: _locked ? null : _connect,
                 child: Text(_busy ? 'Connecting…' : 'Connect'),
               ),
               if (_busy) ...[

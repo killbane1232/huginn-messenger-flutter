@@ -5,10 +5,17 @@ import 'dart:isolate';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/src/services/messenger_service.dart';
 import 'package:huginn_messenger/src/services/frontend_database.dart';
+import 'package:huginn_messenger/src/models/peer_link.dart';
+
+// The native fixture uses real loopback HTTP; bypass the widget binding's
+// default client, which returns an empty 400 response for every request.
+class _LoopbackHttp extends HttpOverrides {}
 
 Future<void> _serveDirectory(SendPort output) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   var online = true;
+  var listRequests = 0;
+  var recipientRequests = 0;
   final peer = {
     'id': 'recipient-endpoint',
     'login': 'offline-recipient',
@@ -22,18 +29,29 @@ Future<void> _serveDirectory(SendPort output) async {
     request.response.headers.contentType = ContentType.json;
     if (request.uri.path == '/health') {
       request.response.write('{"status":"ok"}');
+    } else if (request.uri.path == '/test/requests') {
+      request.response.write(
+        jsonEncode({'list': listRequests, 'recipient': recipientRequests}),
+      );
     } else if (request.uri.path == '/test/offline') {
       online = false;
       request.response.write('{}');
     } else if (request.uri.path == '/api/v1/peers') {
       if (request.method == 'GET') {
+        listRequests++;
         request.response.write(jsonEncode(online ? [peer] : []));
       } else {
         await request.drain<void>();
         request.response.statusCode = HttpStatus.created;
       }
     } else if (request.uri.path.startsWith('/api/v1/keys/')) {
-      if (online) {
+      final matches =
+          request.uri.path == '/api/v1/keys/offline-recipient' &&
+          request.uri.queryParameters['signature'] == peer['signature_key'];
+      if (matches) recipientRequests++;
+      if (!matches) {
+        request.response.write('[]');
+      } else if (online) {
         request.response.write(jsonEncode([peer]));
       } else {
         request.response.statusCode = HttpStatus.notFound;
@@ -62,7 +80,7 @@ void main() {
           path: '${directory.path}/frontend.sqlite',
         ),
       );
-      final client = HttpClient();
+      final client = _LoopbackHttp().createHttpClient(null);
       addTearDown(() async {
         service.dispose();
         await service.flushFrontendCache();
@@ -81,9 +99,37 @@ void main() {
         ),
         isTrue,
       );
-      final recipient = service.searchPeers('offline-recipient').single;
+      expect(service.searchPeers('offline-recipient'), isEmpty);
+      final link = PeerLink.fromPeerKey(
+        'offline-recipient:${base64Encode(List.filled(32, 4))}',
+      )!;
+      final shared = service.searchPeers(link.url).single;
+      expect(shared.key, link.peerKey);
+      expect(service.sendMessage(shared.key, 'hello via peer link'), isTrue);
+      expect(
+        (await service.getMessages(shared.key)).single.sendFailed,
+        isFalse,
+      );
+      final recipient = service.getPeers().singleWhere(
+        (peer) => peer.key == link.peerKey,
+      );
+      expect(
+        service.searchPeers('offline-recipient').single.key,
+        recipient.key,
+      );
+      final countersRequest = await client.getUrl(
+        Uri.parse('$address/test/requests'),
+      );
+      final counters =
+          jsonDecode(
+                await utf8.decoder.bind(await countersRequest.close()).join(),
+              )
+              as Map;
+      expect(counters['list'], 0);
+      expect(counters['recipient'], greaterThan(0));
       final request = await client.postUrl(Uri.parse('$address/test/offline'));
       final response = await request.close();
+      expect(response.statusCode, HttpStatus.ok);
       await response.drain<void>();
       service.dispose();
       await service.flushFrontendCache();
@@ -111,7 +157,7 @@ void main() {
         isTrue,
       );
       final messages = await service.getMessages(recipient.key);
-      expect(messages, hasLength(2));
+      expect(messages, hasLength(3));
       expect(messages.every((message) => !message.sendFailed), isTrue);
       expect(messages.last.files.single.filePath, attachment.path);
       service.dispose();
@@ -123,7 +169,7 @@ void main() {
         ),
       );
       expect(await service.init(dbPath: dbPath), isTrue);
-      expect(await service.getMessages(recipient.key), hasLength(2));
+      expect(await service.getMessages(recipient.key), hasLength(3));
       expect(
         service.filePaths[messages.last.files.single.fileId],
         attachment.path,
@@ -131,7 +177,7 @@ void main() {
       server.kill(priority: Isolate.immediate);
       expect(service.sendMessage(recipient.key, 'directory is down'), isTrue);
       final retained = await service.getMessages(recipient.key);
-      expect(retained, hasLength(3));
+      expect(retained, hasLength(4));
       expect(retained.every((message) => !message.sendFailed), isTrue);
     },
     skip: Platform.environment['HUGINN_NATIVE_TESTS'] != '1',

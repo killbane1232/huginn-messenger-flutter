@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/peer.dart';
+import '../models/peer_link.dart';
 import '../models/chat_message.dart';
 import '../models/config.dart';
 import '../models/muninn_ice_config.dart';
@@ -54,6 +55,7 @@ class MessengerService {
   int _handle = 0;
   bool _useAutoInterface = false;
   String? _currentUserId;
+  String? _currentPeerKey;
   String? _currentUsername;
   String? _dbPath;
   String? _lastSendError;
@@ -99,6 +101,7 @@ class MessengerService {
 
   bool get isReady => _handle > 0;
   String? get currentUserId => _currentUserId;
+  String? get currentPeerKey => _currentPeerKey;
   String? get currentUsername => _currentUsername;
   String? get lastSendError => _lastSendError;
   String get savedMessagesName =>
@@ -557,6 +560,7 @@ class MessengerService {
       try {
         final data = jsonDecode(json) as Map<String, dynamic>;
         _currentUserId = data['id'] as String?;
+        _currentPeerKey = data['peer_key'] as String?;
         _currentUsername = data['username'] as String?;
       } catch (_) {}
     }
@@ -589,16 +593,21 @@ class MessengerService {
   void refreshPeers() => loadPeers();
 
   List<Peer> searchPeers(String query) {
-    if (_handle <= 0) return [];
-    final json = bridge.messengerSearchPeers(_handle, query);
-    if (json.isEmpty) return [];
-    try {
-      return (jsonDecode(json) as List)
-          .map((e) => Peer.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (_) {
-      return [];
+    final value = query.trim();
+    final local = getPeers();
+    final link = PeerLink.tryParse(value);
+    if (link != null) {
+      for (final peer in local) {
+        if (peer.key == link.peerKey) return [peer];
+      }
+      // The exact identity from a shared link can open a chat immediately.
+      // The core resolves its delivery keys/endpoints when sending a message.
+      return [Peer(login: link.login, signatureKey: link.signatureKey)];
     }
+    final needle = value.toLowerCase();
+    return local
+        .where((peer) => peer.key.toLowerCase().contains(needle))
+        .toList();
   }
 
   Future<List<ChatMessage>> getMessages(String peerId) async {
@@ -943,6 +952,7 @@ class MessengerService {
       return false;
     }
     _currentUserId = null;
+    _currentPeerKey = null;
     _loadMe();
     _loadConfig();
     if (resetCache || _cache.scope != _cacheScope) {

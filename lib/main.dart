@@ -31,6 +31,8 @@ import 'src/widgets/chat_folder_pages.dart';
 import 'src/widgets/chat_folders_screen.dart';
 import 'src/widgets/appearance_settings_panel.dart';
 import 'src/widgets/storage_settings_panel.dart';
+import 'src/models/peer_link.dart';
+import 'src/widgets/share_peer_dialog.dart';
 
 void main() {
   runApp(const HuginnApp());
@@ -585,7 +587,6 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  static const _minSearchLength = 3;
   String? _selectedFolderId;
 
   List<Peer> _peers = [];
@@ -832,7 +833,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void _search(String q) {
     _deletedSearchResults.clear();
     final query = q.trim();
-    if (query.length < _minSearchLength) {
+    if (query.isEmpty) {
       setState(() {
         _searching = false;
         _peers = widget.service.peers;
@@ -843,6 +844,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final peers = widget.service.searchPeers(query);
     setState(() {
+      if (PeerLink.tryParse(query) != null) _selectedFolderId = null;
       _searching = true;
       _peers = peers;
     });
@@ -945,7 +947,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: TextField(
                       controller: _searchCtrl,
                       decoration: InputDecoration(
-                        hintText: 'Search peers or groups (3+ characters)...',
+                        hintText: widget.service.appearanceSettings.text(
+                          'Search local chats or paste a peer link',
+                          'Поиск локальных чатов или ссылка на пир',
+                        ),
                         prefixIcon: const Icon(Icons.search),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(28),
@@ -1250,8 +1255,12 @@ class _HomeScreenState extends State<HomeScreen> {
           MaterialPageRoute(
             builder: (_) => ChatScreen(
               service: widget.service,
-              peerId: p.key,
-              peerName: p.displayLogin,
+              peerId: p.key == widget.service.currentPeerKey
+                  ? savedMessagesChatId
+                  : p.key,
+              peerName: p.key == widget.service.currentPeerKey
+                  ? widget.service.savedMessagesName
+                  : p.displayLogin,
             ),
           ),
         ),
@@ -1396,8 +1405,6 @@ class _InviteDialog extends StatefulWidget {
 }
 
 class _InviteDialogState extends State<_InviteDialog> {
-  static const _minSearchLength = 3;
-
   List<Peer> _peers = [];
   final _searchCtrl = TextEditingController();
   bool _inviting = false;
@@ -1422,13 +1429,15 @@ class _InviteDialogState extends State<_InviteDialog> {
 
   void _search(String q) {
     final query = q.trim();
-    final searching = query.length >= _minSearchLength;
+    final searching = query.isNotEmpty;
     final peers = searching
         ? widget.service.searchPeers(query)
         : widget.service.peers;
     setState(() {
       _searching = searching;
-      _peers = peers;
+      _peers = peers
+          .where((peer) => peer.key != widget.service.currentPeerKey)
+          .toList();
     });
   }
 
@@ -1463,7 +1472,10 @@ class _InviteDialogState extends State<_InviteDialog> {
             TextField(
               controller: _searchCtrl,
               decoration: InputDecoration(
-                hintText: 'Search peers (3+ characters)...',
+                hintText: widget.service.appearanceSettings.text(
+                  'Search local peers or paste a peer link',
+                  'Поиск локальных пиров или ссылка на пир',
+                ),
                 prefixIcon: const Icon(Icons.search),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(28),
@@ -1563,6 +1575,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final List<_AttachedFile> _attachedFiles = [];
   ChatMessage? _replyingTo;
   final Set<String> _deletedMessageIds = {};
+
+  Future<bool> _openMessageLink(String url) async {
+    final link = PeerLink.tryParse(url);
+    if (link == null) return PlatformService.openUrl(url);
+    final self = link.peerKey == widget.service.currentPeerKey;
+    final chatId = self ? savedMessagesChatId : link.peerKey;
+    if (chatId == widget.peerId) return true;
+    unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => ChatScreen(
+            service: widget.service,
+            peerId: chatId,
+            peerName: self ? widget.service.savedMessagesName : link.login,
+          ),
+        ),
+      ),
+    );
+    return true;
+  }
 
   @override
   void initState() {
@@ -2594,6 +2626,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           child: MessageMarkdownText(
                             key: ValueKey(m.text),
                             text: formatted.body,
+                            onOpenLink: _openMessageLink,
                             accentColor: own
                                 ? colorScheme.onPrimary
                                 : colorScheme.primary,
@@ -3024,6 +3057,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  void _sharePeer() {
+    final link = PeerLink.fromPeerKey(widget.service.currentPeerKey);
+    if (link == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _t(
+              'Your peer link is unavailable. Please try again later.',
+              'Ссылка на ваш пир недоступна. Попробуйте позже.',
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+    showDialog<void>(
+      context: context,
+      builder: (_) => SharePeerDialog(
+        link: link,
+        settings: widget.service.appearanceSettings,
+      ),
+    );
+  }
+
   bool get _canScanQr => Platform.isAndroid;
 
   Future<void> _scanReloginKey() async {
@@ -3386,6 +3443,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   labelText: 'Username',
                   border: OutlineInputBorder(),
                 ),
+              ),
+              const SizedBox(height: 24),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.share_outlined),
+                title: Text(_t('Share peer', 'Поделиться пиром')),
+                subtitle: Text(
+                  _t('Chat link and QR code', 'Ссылка на чат и QR-код'),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _sharePeer,
               ),
               const SizedBox(height: 24),
               _sectionHeader('Relogin', Icons.key, colorScheme),

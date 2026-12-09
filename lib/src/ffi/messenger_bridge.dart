@@ -107,9 +107,6 @@ final _getHiddenChats = _lib.lookupFunction<_StrFnNative, _StrFnDart>(
 final _deleteChat = _lib.lookupFunction<_StrStrNative, _StrStrDart>(
   'messenger_delete_chat',
 );
-final _searchPeers = _lib.lookupFunction<_StrStrNative, _StrStrDart>(
-  'messenger_search_peers',
-);
 final _getMessages = _lib.lookupFunction<_StrStrNative, _StrStrDart>(
   'messenger_get_messages',
 );
@@ -233,13 +230,6 @@ String messengerDeleteChat(int handle, String chatId) {
   } finally {
     calloc.free(id);
   }
-}
-
-String messengerSearchPeers(int handle, String query) {
-  final q = query.toNativeUtf8();
-  final r = _readAndFree(_searchPeers(handle, q));
-  calloc.free(q);
-  return r;
 }
 
 String messengerGetMessages(int handle, String peerId) {

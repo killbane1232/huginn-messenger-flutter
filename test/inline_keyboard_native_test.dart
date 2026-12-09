@@ -65,13 +65,28 @@ void main() {
       ),
       isTrue,
     );
-    final bot = service.searchPeers('keyboard-bot').single;
+    expect(service.searchPeers('keyboard-bot'), isEmpty);
+    final bot = Peer(
+      login: 'keyboard-bot',
+      encryptionKey: base64Encode(List.filled(32, 3)),
+      signatureKey: base64Encode(List.filled(32, 4)),
+    );
     await closeService();
 
     // Transport/decryption is tested in Go; seed the resulting incoming row to
     // exercise Dart -> C ABI -> outbox and the real frontend history/event path.
     final database = sqlite3.open(corePath);
     final timestamp = DateTime.now().toUtc();
+    database.execute(
+      'INSERT INTO stored_peers(login, peer_id, encryption_key, signature_key, last_seen, is_fake) VALUES (?, ?, ?, ?, ?, FALSE)',
+      [
+        bot.login,
+        bot.key,
+        bot.encryptionKey,
+        bot.signatureKey,
+        timestamp.toIso8601String(),
+      ],
+    );
     final message = {
       'msg_id': 'menu',
       'from': bot.login,

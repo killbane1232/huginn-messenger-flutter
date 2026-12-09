@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/src/models/config.dart';
 import 'package:huginn_messenger/src/models/muninn_ice_config.dart';
+import 'package:huginn_messenger/src/models/peer_link.dart';
 import 'package:huginn_messenger/src/services/messenger_service.dart';
 import 'package:huginn_messenger/src/services/frontend_database.dart';
 
@@ -116,6 +117,11 @@ void main() {
 
       final dbPath = '${directory.path}/huginn.db';
       expect(await service.init(username: 'alice', dbPath: dbPath), isTrue);
+      final peerLink = PeerLink.fromPeerKey(service.currentPeerKey);
+      expect(peerLink, isNotNull);
+      expect(peerLink!.login, 'alice');
+      expect(PeerLink.tryParse(peerLink.url)?.peerKey, service.currentPeerKey);
+      expect(service.currentPeerKey, isNot(service.currentUserId));
       expect(service.config.muninnAddr, secondAddress);
       expect(service.config.muninnServers, [firstAddress]);
       expect(
@@ -198,6 +204,7 @@ void main() {
       );
       expect(service.config.muninnAddr, firstAddress);
       expect(service.currentUsername, 'bob');
+      expect(service.currentPeerKey, 'bob:${peerLink.peerKey.split(':').last}');
       expect(service.config.muninnServers, isEmpty);
       expect(service.config.muninnIce.keys, [firstAddress]);
       expect(

@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'messenger_service.dart';
 import 'notification_service.dart';
 import '../models/message_markdown.dart';
@@ -135,6 +136,27 @@ class PlatformService {
     } catch (_) {
       return false;
     }
+  }
+
+  static Future<String> saveQrCodeToDownloads(Uint8List png) async {
+    final name = 'huginn-peer-${DateTime.now().microsecondsSinceEpoch}.png';
+    if (Platform.isAndroid) {
+      final location = await _platformChannel.invokeMethod<String>(
+        'saveQrCodeToDownloads',
+        {'name': name, 'bytes': png},
+      );
+      if (location == null || location.isEmpty) {
+        throw StateError('Could not save the QR code');
+      }
+      return location;
+    }
+    final downloads = await getDownloadsDirectory();
+    if (downloads == null) throw StateError('Downloads folder is unavailable');
+    final folder = Directory('${downloads.path}/Huginn');
+    await folder.create(recursive: true);
+    final file = File('${folder.path}/$name');
+    await file.writeAsBytes(png, flush: true);
+    return file.path;
   }
 
   static Future<bool> openUrl(String url) async {

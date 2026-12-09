@@ -1,3 +1,5 @@
+import 'peer_link.dart';
+
 enum MessageInlineKind {
   text,
   bold,
@@ -161,7 +163,10 @@ class MessageMarkdown {
     '||': MessageInlineKind.spoiler,
     '<u>': MessageInlineKind.underline,
   };
-  static final _bareLink = RegExp(r'https?://[^\s<>]+');
+  static final _bareLink = RegExp(
+    r'(?:https?://|huginn://)[^\s<>]+',
+    caseSensitive: false,
+  );
   static final _escapable = RegExp(r'[\\`*_~|\[\]()<>#+.!-]');
 
   static bool isSafeLink(String value) {
@@ -171,6 +176,9 @@ class MessageMarkdown {
             uri.host.isNotEmpty) ||
         (uri.scheme == 'mailto' && uri.path.isNotEmpty);
   }
+
+  static bool _isMessageLink(String value) =>
+      isSafeLink(value) || PeerLink.tryParse(value) != null;
 
   static List<MessageInline> parseInline(String source, [int depth = 0]) {
     if (depth >= 12) return [MessageInline(MessageInlineKind.text, source)];
@@ -226,7 +234,7 @@ class MessageMarkdown {
           }
           if (end < source.length) {
             final url = source.substring(labelEnd + 2, end);
-            if (isSafeLink(url)) {
+            if (_isMessageLink(url)) {
               flush();
               final label = source.substring(i + 1, labelEnd);
               result.add(
@@ -256,7 +264,7 @@ class MessageMarkdown {
             url = url.substring(0, url.length - marker.length);
           }
         }
-        if (isSafeLink(url)) {
+        if (_isMessageLink(url)) {
           flush();
           result.add(MessageInline(MessageInlineKind.link, url, url: url));
           i += url.length;

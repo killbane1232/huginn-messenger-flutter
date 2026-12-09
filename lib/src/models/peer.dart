@@ -1,5 +1,6 @@
 class Peer {
   final String login;
+  final String customName;
   final String encryptionKey;
   final String signatureKey;
   final bool online;
@@ -7,6 +8,7 @@ class Peer {
 
   Peer({
     required this.login,
+    this.customName = '',
     this.encryptionKey = '',
     this.signatureKey = '',
     this.online = false,
@@ -15,6 +17,7 @@ class Peer {
 
   factory Peer.fromJson(Map<String, dynamic> json) => Peer(
     login: json['login'] as String? ?? '',
+    customName: json['custom_name'] as String? ?? '',
     encryptionKey: json['encryption_key'] as String? ?? '',
     signatureKey: json['signature_key'] as String? ?? '',
     online: json['online'] as bool? ?? false,
@@ -26,6 +29,7 @@ class Peer {
 
   Map<String, dynamic> toJson() => {
     'login': login,
+    'custom_name': customName,
     'encryption_key': encryptionKey,
     'signature_key': signatureKey,
     'online': online,
@@ -41,6 +45,29 @@ class Peer {
 
     final separator = value.indexOf(':');
     return separator > 0 ? value.substring(0, separator) : value;
+  }
+
+  String get displayName =>
+      customName.trim().isEmpty ? displayLogin : customName;
+
+  /// Older messages carry only a login. Prefer the direct chat's full key;
+  /// never assign one contact's private name to an ambiguous login.
+  static Peer? findByIdentity(
+    Iterable<Peer> peers,
+    String identity, {
+    String? preferredKey,
+  }) {
+    final exact = peers.where((peer) => peer.key == identity).firstOrNull;
+    if (exact != null) return exact;
+    final matches = peers
+        .where(
+          (peer) => peer.login == identity || peer.displayLogin == identity,
+        )
+        .toList();
+    final preferred = matches
+        .where((peer) => peer.key == preferredKey)
+        .firstOrNull;
+    return preferred ?? (matches.length == 1 ? matches.single : null);
   }
 
   String get key =>

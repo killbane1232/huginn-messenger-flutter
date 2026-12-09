@@ -14,6 +14,7 @@ class InboxService extends MessengerService {
   final unread = <String>[];
   final read = <String>[];
   int generation = 1;
+  List<Peer> localPeers = [];
   @override
   bool get isReady => true;
   @override
@@ -23,7 +24,7 @@ class InboxService extends MessengerService {
   @override
   String get currentUsername => 'me';
   @override
-  List<Peer> get peers => [];
+  List<Peer> get peers => localPeers;
   @override
   List<GroupChat> getGroups() => [];
   @override
@@ -56,6 +57,37 @@ ChatMessage message(String id, {String chatId = 'alice:key'}) =>
     });
 
 void main() {
+  test(
+    'notification uses the private name of the exact peer, not its namesake',
+    () async {
+      final service = InboxService()
+        ..localPeers = [
+          Peer(login: 'alice', signatureKey: 'key', customName: 'Алиса'),
+          Peer(
+            login: 'alice',
+            signatureKey: 'other',
+            customName: 'Другой контакт',
+          ),
+        ]
+        ..pending.add(message('named'));
+      final shown = <String>[];
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => true,
+              present:
+                  ({required chatId, required peerName, required text}) async {
+                    shown.add(peerName);
+                  },
+              dismiss: (_) async {},
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(shown, ['Алиса']);
+    },
+  );
   test(
     'visible chat is consumed without an alert; background messages alert',
     () async {

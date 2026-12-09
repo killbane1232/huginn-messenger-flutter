@@ -25,7 +25,7 @@ List<_ChatChoice> _chatChoices(MessengerService service) {
     ),
     for (final peer in service.peers)
       if (!hidden.contains(peer.key) && !groupIds.contains(peer.displayLogin))
-        peer.key: _ChatChoice(peer.key, peer.displayLogin, false),
+        peer.key: _ChatChoice(peer.key, peer.displayName, false),
     for (final group in groups)
       if (!hidden.contains(group.uid))
         group.uid: _ChatChoice(group.uid, group.name, true),

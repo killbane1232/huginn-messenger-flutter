@@ -105,6 +105,9 @@ void main() {
       )!;
       final shared = service.searchPeers(link.url).single;
       expect(shared.key, link.peerKey);
+      expect(service.setPeerName(shared.key, 'Мой контакт'), isTrue);
+      expect(service.searchPeers('мой контакт').single.key, shared.key);
+      expect(service.setPeerName('invalid-key', 'bad'), isFalse);
       expect(service.sendMessage(shared.key, 'hello via peer link'), isTrue);
       expect(
         (await service.getMessages(shared.key)).single.sendFailed,
@@ -144,6 +147,8 @@ void main() {
         (p) => p.key == recipient.key,
       );
       expect(restored.online, isFalse);
+      expect(restored.displayName, 'Мой контакт');
+      expect(restored.displayLogin, 'offline-recipient');
       expect(restored.encryptionKey, recipient.encryptionKey);
       expect(
         service.sendMessage(recipient.key, 'offline after restart'),
@@ -179,6 +184,15 @@ void main() {
       final retained = await service.getMessages(recipient.key);
       expect(retained, hasLength(4));
       expect(retained.every((message) => !message.sendFailed), isTrue);
+      expect(service.setPeerName(recipient.key, ''), isTrue);
+      expect(service.searchPeers('мой контакт'), isEmpty);
+      expect(
+        service
+            .getPeers()
+            .singleWhere((p) => p.key == recipient.key)
+            .displayName,
+        'offline-recipient',
+      );
     },
     skip: Platform.environment['HUGINN_NATIVE_TESTS'] != '1',
   );

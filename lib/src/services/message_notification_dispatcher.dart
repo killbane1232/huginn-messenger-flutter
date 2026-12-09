@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../models/peer.dart';
+
 import 'messenger_service.dart';
 import 'notification_service.dart';
 
@@ -112,11 +114,12 @@ class MessageNotificationDispatcher {
             for (final group in service.getGroups()) {
               if (group.uid == chatId) name = group.name;
             }
-            for (final peer in service.peers) {
-              if (peer.login == message.from || peer.key == message.from) {
-                name = peer.displayLogin;
-              }
-            }
+            final peer = Peer.findByIdentity(
+              service.peers,
+              message.from,
+              preferredKey: chatId,
+            );
+            if (peer != null) name = peer.displayName;
             final text = message.text.isNotEmpty
                 ? message.text
                 : message.files.isNotEmpty

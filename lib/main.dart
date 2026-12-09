@@ -36,21 +36,23 @@ import 'src/widgets/appearance_settings_panel.dart';
 import 'src/widgets/storage_settings_panel.dart';
 import 'src/models/peer_link.dart';
 import 'src/widgets/share_peer_dialog.dart';
+import 'src/widgets/rename_peer_dialog.dart';
 import 'src/widgets/peer_qr_scanner_screen.dart';
 
 void main() {
   runApp(const HuginnApp());
 }
 
-String _peerLoginForDisplay(Iterable<Peer> peers, String identity) {
-  for (final peer in peers) {
-    if (peer.login == identity ||
-        peer.displayLogin == identity ||
-        peer.key == identity) {
-      return peer.displayLogin;
-    }
-  }
+String _peerLoginForDisplay(
+  Iterable<Peer> peers,
+  String identity, {
+  String? fallback,
+  String? preferredKey,
+}) {
+  final peer = Peer.findByIdentity(peers, identity, preferredKey: preferredKey);
+  if (peer != null) return peer.displayName;
 
+  if (fallback != null) return fallback;
   final separator = identity.indexOf(':');
   return separator > 0 ? identity.substring(0, separator) : identity;
 }
@@ -701,8 +703,8 @@ class _HomeScreenState extends State<HomeScreen> {
       } else if (bMessage != null) {
         return 1;
       }
-      final byName = a.displayLogin.toLowerCase().compareTo(
-        b.displayLogin.toLowerCase(),
+      final byName = a.displayName.toLowerCase().compareTo(
+        b.displayName.toLowerCase(),
       );
       return byName != 0 ? byName : a.key.compareTo(b.key);
     });
@@ -810,10 +812,12 @@ class _HomeScreenState extends State<HomeScreen> {
     _lastMessages.addAll(widget.service.messagePreviews);
     _hiddenChatIds = widget.service.getHiddenChatIds();
     _peersSub = widget.service.peersStream.listen((peers) {
-      if (!mounted || _searching) return;
+      if (!mounted) return;
       setState(() {
         _hiddenChatIds = widget.service.getHiddenChatIds();
-        _peers = peers;
+        _peers = _searching
+            ? widget.service.searchPeers(_searchCtrl.text)
+            : peers;
       });
       unawaited(_loadMessagePreviews());
     });
@@ -1297,7 +1301,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final lastMessage = _lastMessages[p.key];
     return _chatContextMenu(
       chatId: p.key,
-      name: p.displayLogin,
+      name: p.displayName,
       child: ListTile(
         key: ValueKey(p.key),
         leading: Stack(
@@ -1305,8 +1309,8 @@ class _HomeScreenState extends State<HomeScreen> {
             CircleAvatar(
               backgroundColor: p.online ? Colors.green : Colors.grey[400],
               child: Text(
-                p.displayLogin.isNotEmpty
-                    ? p.displayLogin[0].toUpperCase()
+                p.displayName.isNotEmpty
+                    ? p.displayName.characters.first.toUpperCase()
                     : '?',
                 style: const TextStyle(
                   color: Colors.white,
@@ -1334,7 +1338,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         title: Text(
-          p.displayLogin,
+          p.displayName,
           style: const TextStyle(fontWeight: FontWeight.w500),
         ),
         subtitle: Text(
@@ -1433,6 +1437,17 @@ class _HomeScreenState extends State<HomeScreen> {
         Offset.zero & overlay.size,
       ),
       items: [
+        if (chatId != savedMessagesChatId &&
+            !_groups.any((group) => group.uid == chatId))
+          PopupMenuItem(
+            value: 'rename',
+            child: Text(
+              widget.service.appearanceSettings.text(
+                'Rename peer',
+                'Переименовать пир',
+              ),
+            ),
+          ),
         const PopupMenuItem(
           value: 'folders',
           child: Row(
@@ -1460,6 +1475,10 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
     );
     if (!mounted) return;
+    if (action == 'rename') {
+      await showRenamePeerDialog(context, widget.service, chatId);
+      return;
+    }
     if (action == 'folders') {
       await showChatFolderPicker(context, widget.service, chatId);
       return;
@@ -1528,7 +1547,13 @@ class _InviteDialogState extends State<_InviteDialog> {
     super.initState();
     _peers = widget.service.getPeers();
     _peersSub = widget.service.peersStream.listen((peers) {
-      if (mounted && !_searching) setState(() => _peers = peers);
+      if (mounted) {
+        setState(
+          () => _peers = _searching
+              ? widget.service.searchPeers(_searchCtrl.text)
+              : peers,
+        );
+      }
     });
   }
 
@@ -1560,7 +1585,7 @@ class _InviteDialogState extends State<_InviteDialog> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            ok ? 'Invited ${peer.displayLogin}' : 'Failed to invite',
+            ok ? 'Invited ${peer.displayName}' : 'Failed to invite',
           ),
         ),
       );
@@ -1617,12 +1642,12 @@ class _InviteDialogState extends State<_InviteDialog> {
                                 ? Colors.green
                                 : Colors.grey[400],
                             child: Text(
-                              p.displayLogin.isNotEmpty
-                                  ? p.displayLogin[0].toUpperCase()
+                              p.displayName.isNotEmpty
+                                  ? p.displayName.characters.first.toUpperCase()
                                   : '?',
                             ),
                           ),
-                          title: Text(p.displayLogin),
+                          title: Text(p.displayName),
                           onTap: () => _invite(p),
                         );
                       },
@@ -1889,9 +1914,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   String _messageAuthorForFormatting(ChatMessage message) {
-    final displayName = _peerNameForDisplay(message.from);
-    if (displayName != 'You') return displayName;
-    return widget.service.currentUsername ?? displayName;
+    // Reply/forward metadata leaves this device; private names are for rendering only.
+    if (message.from == widget.service.currentUserId) {
+      return widget.service.currentUsername ?? message.from;
+    }
+    for (final peer in widget.service.peers) {
+      if (peer.key == message.from || peer.login == message.from) {
+        return peer.displayLogin;
+      }
+    }
+    return message.from.split(':').first;
   }
 
   void _startReply(ChatMessage message) {
@@ -1921,7 +1953,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           .map(
             (peer) => _ForwardTarget(
               id: peer.key,
-              name: peer.displayLogin,
+              name: peer.displayName,
               isGroup: false,
             ),
           ),
@@ -2213,7 +2245,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         (username != null && identity.startsWith('$username:'))) {
       return 'You';
     }
-    return _peerLoginForDisplay(widget.service.peers, identity);
+    return _peerLoginForDisplay(
+      widget.service.peers,
+      identity,
+      preferredKey: widget.isGroup ? null : widget.peerId,
+    );
   }
 
   String _formatTime(DateTime dt) {
@@ -2282,6 +2318,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _onEvent(AppEvent e) {
+    if (e is PeersEvent) {
+      if (mounted) setState(() {});
+      return;
+    }
     if (e is MessageDeletedEvent && e.chatId == widget.peerId) {
       _removeMessage(e.msgId);
       return;
@@ -2450,7 +2490,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(widget.peerName, style: const TextStyle(fontSize: 16)),
+            Text(
+              widget.isGroup || widget.peerId == savedMessagesChatId
+                  ? widget.peerName
+                  : _peerLoginForDisplay(
+                      widget.service.peers,
+                      widget.peerId,
+                      fallback: widget.peerName,
+                    ),
+              style: const TextStyle(fontSize: 16),
+            ),
             if (widget.isGroup)
               Text(
                 'Group',
@@ -2464,6 +2513,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         bottom: MuninnConnectionIndicator(service: widget.service),
         actions: [
           DownloadsButton(service: widget.service),
+          if (!widget.isGroup && widget.peerId != savedMessagesChatId)
+            IconButton(
+              icon: const Icon(Icons.edit_outlined),
+              tooltip: widget.service.appearanceSettings.text(
+                'Rename peer',
+                'Переименовать пир',
+              ),
+              onPressed: () =>
+                  showRenamePeerDialog(context, widget.service, widget.peerId),
+            ),
           if (widget.isGroup)
             IconButton(
               icon: const Icon(Icons.person_add),

@@ -34,6 +34,7 @@ void main() {
       cache.peers = [
         Peer(
           login: 'alice',
+          customName: 'Алиса',
           signatureKey: 'public-signature',
           encryptionKey: 'public-encryption',
           online: true,
@@ -65,6 +66,7 @@ void main() {
       final restored = FrontendCache(FrontendDatabase(path: path));
       await restored.open('first-profile');
       expect(restored.peers.single.key, 'alice:public-signature');
+      expect(restored.peers.single.displayName, 'Алиса');
       expect(restored.peers.single.encryptionKey, 'public-encryption');
       expect(restored.peers.single.online, isFalse);
       expect(restored.groups.single.name, 'Друзья');

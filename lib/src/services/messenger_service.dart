@@ -198,6 +198,21 @@ class MessengerService {
     }
   }
 
+  bool setPeerName(String peerKey, String name) {
+    if (!isReady) return false;
+    try {
+      final result = jsonDecode(
+        bridge.messengerSetPeerName(_handle, peerKey, name),
+      );
+      if (result['status'] != 'ok') return false;
+      loadPeers();
+      _eventCtrl.add(PeersEvent(_lastPeers));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   bool inviteToGroup(String groupUid, String userId) {
     if (_handle <= 0) return false;
     final r = bridge.messengerInviteToGroup(_handle, groupUid, userId);
@@ -606,7 +621,11 @@ class MessengerService {
     }
     final needle = value.toLowerCase();
     return local
-        .where((peer) => peer.key.toLowerCase().contains(needle))
+        .where(
+          (peer) =>
+              peer.key.toLowerCase().contains(needle) ||
+              peer.displayName.toLowerCase().contains(needle),
+        )
         .toList();
   }
 

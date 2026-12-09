@@ -52,3 +52,5 @@ FFI_PLUGIN_EXPORT char* messenger_clear_personal_file_chunks(long handle, const 
 FFI_PLUGIN_EXPORT char* messenger_delete_personal_downloads(long handle, const char* selection_json);
 
 FFI_PLUGIN_EXPORT char* messenger_send_callback_json(long handle, const char* request);
+
+FFI_PLUGIN_EXPORT char* messenger_set_peer_name(long handle, const char* peer_key, const char* name);

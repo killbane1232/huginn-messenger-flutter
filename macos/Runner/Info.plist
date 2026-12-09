@@ -30,6 +30,8 @@
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Huginn discovers and connects to Reticulum nodes on your local network.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan a QR code to open a chat with a Huginn peer.</string>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>

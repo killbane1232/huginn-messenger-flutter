@@ -67,7 +67,7 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan a Huginn identity QR code.</string>
+	<string>Scan Huginn peer and identity QR codes.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to Huginn peers and a Muninn server on your local network.</string>
 </dict>

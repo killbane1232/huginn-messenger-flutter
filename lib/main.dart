@@ -33,6 +33,7 @@ import 'src/widgets/appearance_settings_panel.dart';
 import 'src/widgets/storage_settings_panel.dart';
 import 'src/models/peer_link.dart';
 import 'src/widgets/share_peer_dialog.dart';
+import 'src/widgets/peer_qr_scanner_screen.dart';
 
 void main() {
   runApp(const HuginnApp());
@@ -588,6 +589,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   String? _selectedFolderId;
+  bool _scanningPeer = false;
 
   List<Peer> _peers = [];
   List<GroupChat> _groups = [];
@@ -851,6 +853,33 @@ class _HomeScreenState extends State<HomeScreen> {
     unawaited(_loadMessagePreviews());
   }
 
+  Future<void> _scanPeerQr() async {
+    if (_scanningPeer) return;
+    _scanningPeer = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    try {
+      final link = await Navigator.of(context).push<PeerLink>(
+        MaterialPageRoute(
+          builder: (_) =>
+              PeerQrScannerScreen(settings: widget.service.appearanceSettings),
+        ),
+      );
+      if (!mounted || link == null) return;
+      final self = link.peerKey == widget.service.currentPeerKey;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => ChatScreen(
+            service: widget.service,
+            peerId: self ? savedMessagesChatId : link.peerKey,
+            peerName: self ? widget.service.savedMessagesName : link.login,
+          ),
+        ),
+      );
+    } finally {
+      _scanningPeer = false;
+    }
+  }
+
   Future<void> _createGroup() async {
     final nameCtrl = TextEditingController();
     final name = await showDialog<String>(
@@ -952,6 +981,14 @@ class _HomeScreenState extends State<HomeScreen> {
                           'Поиск локальных чатов или ссылка на пир',
                         ),
                         prefixIcon: const Icon(Icons.search),
+                        suffixIcon: IconButton(
+                          tooltip: widget.service.appearanceSettings.text(
+                            'Scan QR',
+                            'Сканировать QR',
+                          ),
+                          icon: const Icon(Icons.qr_code_scanner),
+                          onPressed: _scanPeerQr,
+                        ),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(28),
                         ),

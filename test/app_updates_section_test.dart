@@ -88,7 +88,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: SettingsScreen(service: messenger)),
     );
-    await tester.tap(find.byKey(const ValueKey('settings-general')));
+    await tester.tap(find.byKey(const ValueKey('settings-updates')));
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
       find.byType(AppUpdatesSection),
@@ -102,6 +102,48 @@ void main() {
     );
     expect(find.text('Check for updates'), findsOneWidget);
   });
+
+  testWidgets('a notification opens updates with an installable result', (
+    tester,
+  ) async {
+    final messenger = MessengerService();
+    addTearDown(messenger.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsScreen(
+          service: messenger,
+          openUpdates: true,
+          initialUpdateCheck: available,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Version 1.2.0 is available (1.0 MB).'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Install update'),
+          )
+          .onPressed,
+      isNotNull,
+    );
+  });
+
+  testWidgets(
+    'opening from a cold notification checks when no result is cached',
+    (tester) async {
+      updates.result = available;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AppUpdatesSection(service: updates, checkOnOpen: true),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Version 1.2.0 is available (1.0 MB).'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'install is enabled only after a successful check; busy buttons are disabled',

@@ -102,7 +102,7 @@ class PlatformService {
   }
 
   static Future<void> showMainWindow() async {
-    if (!Platform.isMacOS) return;
+    if (!Platform.isMacOS && !Platform.isLinux) return;
     try {
       await _platformChannel.invokeMethod('showWindow');
     } catch (_) {}

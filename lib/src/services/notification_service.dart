@@ -4,6 +4,9 @@ import 'package:flutter/services.dart';
 import 'macos_notification_service.dart';
 
 class NotificationService {
+  static const appUpdatePayload = 'huginn://settings/updates';
+  // Message IDs are nonnegative string hashes; updates use a separate stable ID.
+  static const _updateNotificationId = -1000;
   static const _notificationIcon = 'ic_notification';
   static const _fallbackNotificationIcon = 'ic_launcher_background';
   static const _messagesChannel = AndroidNotificationChannel(
@@ -12,11 +15,18 @@ class NotificationService {
     description: 'New message notifications',
     importance: Importance.high,
   );
+  static const _updatesChannel = AndroidNotificationChannel(
+    'huginn_updates',
+    'App updates',
+    description: 'New Huginn versions',
+    importance: Importance.high,
+  );
 
   static FlutterLocalNotificationsPlugin? _androidPlugin;
   static MacOSNotificationService? _macOSNotifications;
   static LinuxFlutterLocalNotificationsPlugin? _linuxPlugin;
   static bool _initialized = false;
+  static Future<String?>? _initialization;
   static bool _notificationsEnabled = true;
   static String _activeNotificationIcon = _notificationIcon;
 
@@ -25,50 +35,79 @@ class NotificationService {
 
   static Future<String?> init({
     required void Function(String chatId) onNotificationTap,
+    required void Function() onUpdateTap,
     bool requestPermission = true,
   }) async {
+    final pending = _initialization;
+    if (pending != null) {
+      await pending;
+      return null;
+    }
     if (_initialized) {
       if (Platform.isAndroid && requestPermission) {
         await _refreshAndroidPermission();
       }
       return null;
     }
-    _initialized = true;
-
-    if (Platform.isAndroid) {
-      return _initAndroid(onNotificationTap, requestPermission);
+    final initialization = _initialize(
+      onNotificationTap: onNotificationTap,
+      onUpdateTap: onUpdateTap,
+      requestPermission: requestPermission,
+    );
+    _initialization = initialization;
+    try {
+      return await initialization;
+    } finally {
+      _initialization = null;
     }
-    if (Platform.isMacOS) {
-      _macOSNotifications = MacOSNotificationService();
-      try {
-        return await _macOSNotifications!.init(
-          onNotificationTap: onNotificationTap,
-        );
-      } catch (_) {
-        _initialized = false;
-        _macOSNotifications = null;
-        rethrow;
+  }
+
+  static Future<String?> _initialize({
+    required void Function(String) onNotificationTap,
+    required void Function() onUpdateTap,
+    required bool requestPermission,
+  }) async {
+    void routeTap(String payload) {
+      if (payload == appUpdatePayload) {
+        onUpdateTap();
+      } else {
+        onNotificationTap(payload);
       }
     }
-    if (Platform.isLinux) {
-      _linuxPlugin = LinuxFlutterLocalNotificationsPlugin();
-      try {
+
+    String? launchPayload;
+    try {
+      if (Platform.isAndroid) {
+        launchPayload = await _initAndroid(routeTap, requestPermission);
+      } else if (Platform.isMacOS) {
+        _macOSNotifications = MacOSNotificationService();
+        launchPayload = await _macOSNotifications!.init(
+          onNotificationTap: routeTap,
+        );
+      } else if (Platform.isLinux) {
+        _linuxPlugin = LinuxFlutterLocalNotificationsPlugin();
         await _linuxPlugin!.initialize(
           settings: const LinuxInitializationSettings(
-            defaultActionName: 'Open chat',
+            defaultActionName: 'Open Huginn',
           ),
           onDidReceiveNotificationResponse: (response) {
-            final chatId = response.payload?.trim();
-            if (chatId != null && chatId.isNotEmpty) onNotificationTap(chatId);
+            final payload = response.payload?.trim();
+            if (payload != null && payload.isNotEmpty) routeTap(payload);
           },
         );
-      } catch (_) {
-        _initialized = false;
-        _linuxPlugin = null;
-        rethrow;
       }
+    } catch (_) {
+      _initialized = false;
+      _macOSNotifications = null;
+      _linuxPlugin = null;
+      rethrow;
     }
-    return null;
+    _initialized = true;
+    if (launchPayload == appUpdatePayload) {
+      onUpdateTap();
+      return null;
+    }
+    return launchPayload;
   }
 
   static Future<void> openMacOSSettings() async {
@@ -97,6 +136,7 @@ class NotificationService {
         >();
     if (android != null) {
       await android.createNotificationChannel(_messagesChannel);
+      await android.createNotificationChannel(_updatesChannel);
       var enabled = await android.areNotificationsEnabled() ?? false;
       if (!enabled && requestPermission) {
         enabled = await android.requestNotificationsPermission() ?? false;
@@ -179,6 +219,48 @@ class NotificationService {
         title: peerName,
         body: text,
         payload: chatId,
+      );
+    }
+  }
+
+  static Future<void> showUpdateNotification({
+    required String title,
+    required String body,
+  }) async {
+    if (!_initialized) throw StateError('Notifications are not initialized');
+    if (Platform.isAndroid) {
+      await _androidPlugin!.show(
+        id: _updateNotificationId,
+        title: title,
+        body: body,
+        payload: appUpdatePayload,
+        notificationDetails: NotificationDetails(
+          android: AndroidNotificationDetails(
+            _updatesChannel.id,
+            _updatesChannel.name,
+            channelDescription: _updatesChannel.description,
+            importance: Importance.high,
+            priority: Priority.high,
+            icon: _activeNotificationIcon,
+          ),
+        ),
+      );
+    } else if (Platform.isMacOS) {
+      await _macOSNotifications!.showUpdate(
+        id: _updateNotificationId,
+        title: title,
+        body: body,
+        payload: appUpdatePayload,
+      );
+    } else if (Platform.isLinux) {
+      await _linuxPlugin!.show(
+        id: _updateNotificationId,
+        title: title,
+        body: body,
+        payload: appUpdatePayload,
+        notificationDetails: const LinuxNotificationDetails(
+          defaultActionName: 'Open updates',
+        ),
       );
     }
   }

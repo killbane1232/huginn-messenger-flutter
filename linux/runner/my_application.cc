@@ -15,6 +15,7 @@ struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
   GtkWindow* window;
+  FlMethodChannel* platform_channel;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -25,6 +26,17 @@ static void show_window_action_cb(GSimpleAction* action, GVariant* parameter,
   if (self->window != nullptr) {
     gtk_widget_show(GTK_WIDGET(self->window));
     gtk_window_present(self->window);
+  }
+}
+
+static void platform_method_call_cb(FlMethodChannel* channel,
+                                    FlMethodCall* method_call,
+                                    gpointer user_data) {
+  if (g_strcmp0(fl_method_call_get_name(method_call), "showWindow") == 0) {
+    show_window_action_cb(nullptr, nullptr, user_data);
+    fl_method_call_respond_success(method_call, nullptr, nullptr);
+  } else {
+    fl_method_call_respond_not_implemented(method_call, nullptr);
   }
 }
 
@@ -177,6 +189,13 @@ static void my_application_activate(GApplication* application) {
 
   self->window = window;
 
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  self->platform_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "com.example.huginn_messenger/platform", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(
+      self->platform_channel, platform_method_call_cb, self, nullptr);
+
   rebuild_tray_menu(self, application);
 }
 
@@ -219,6 +238,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  g_clear_object(&self->platform_channel);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }

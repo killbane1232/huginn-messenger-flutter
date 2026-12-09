@@ -16,6 +16,9 @@ import 'src/widgets/rns_setup_screen.dart';
 import 'src/services/notification_service.dart';
 import 'src/widgets/downloads_screen.dart';
 import 'src/widgets/app_updates_section.dart';
+import 'src/widgets/app_update_coordinator.dart';
+import 'src/services/app_update_monitor.dart';
+import 'src/services/app_update_service.dart';
 import 'src/widgets/sticker_picker.dart';
 import 'src/widgets/inline_keyboard.dart';
 import 'src/widgets/muninn_ice_dialog.dart';
@@ -84,6 +87,12 @@ class _HuginnAppState extends State<HuginnApp> {
   String? _pendingNotificationChatId;
   bool _notificationNavigationScheduled = false;
   late final _notificationDispatcher = MessageNotificationDispatcher(_service);
+  final _updateMonitor = AppUpdateMonitor();
+  bool _notificationsReady = false;
+  Future<void>? _platformServicesInitialization;
+  GlobalKey<_SettingsScreenState>? _updatesScreenKey;
+  Route<void>? _updatesRoute;
+  Future<void>? _updatesNavigation;
 
   @override
   void initState() {
@@ -116,6 +125,7 @@ class _HuginnAppState extends State<HuginnApp> {
     WidgetsBinding.instance.removeObserver(_connectionLifecycle);
     _rnsProgress.dispose();
     _notificationDispatcher.dispose();
+    _updateMonitor.dispose();
     _service.dispose();
     PlatformService.dispose();
     super.dispose();
@@ -127,6 +137,55 @@ class _HuginnAppState extends State<HuginnApp> {
     unawaited(PlatformService.showMainWindow());
     _pendingNotificationChatId = value;
     _scheduleNotificationNavigation();
+  }
+
+  void _handleUpdateNotificationTap() {
+    unawaited(PlatformService.showMainWindow());
+    _updateMonitor.requestOpenSettings();
+  }
+
+  Future<void> _openUpdates(UpdateCheck? check) async {
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null) return;
+    final existing = _updatesRoute;
+    if (existing != null && existing.isActive) {
+      _updatesScreenKey?.currentState?._showUpdates(check);
+      navigator.popUntil((route) => route == existing);
+      await _updatesNavigation;
+      return;
+    }
+    final screenKey = GlobalKey<_SettingsScreenState>();
+    _updatesScreenKey = screenKey;
+    final route = MaterialPageRoute<void>(
+      settings: const RouteSettings(name: 'settings:updates'),
+      builder: (_) => SettingsScreen(
+        key: screenKey,
+        service: _service,
+        openUpdates: true,
+        initialUpdateCheck: check,
+      ),
+    );
+    _updatesRoute = route;
+    try {
+      await (_updatesNavigation = navigator.push(route));
+    } finally {
+      if (_updatesRoute == route) {
+        _updatesRoute = null;
+        _updatesNavigation = null;
+        _updatesScreenKey = null;
+      }
+    }
+  }
+
+  Future<void> _showUpdateNotification(UpdateCheck check) {
+    final t = _service.appearanceSettings.text;
+    return NotificationService.showUpdateNotification(
+      title: t('Update available', 'Доступно обновление'),
+      body: t(
+        'Huginn ${check.release!.version} is available. Open settings to install it.',
+        'Доступна версия Huginn ${check.release!.version}. Нажмите, чтобы открыть обновления в настройках.',
+      ),
+    );
   }
 
   void _scheduleNotificationNavigation() {
@@ -271,7 +330,11 @@ class _HuginnAppState extends State<HuginnApp> {
     _rnsConnector?.cancel();
   }
 
-  Future<void> _initPlatformServices() async {
+  Future<void> _initPlatformServices() =>
+      _platformServicesInitialization ??= _initializePlatformServices()
+          .whenComplete(() => _platformServicesInitialization = null);
+
+  Future<void> _initializePlatformServices() async {
     try {
       await PlatformService.init(_service).timeout(const Duration(seconds: 8));
     } catch (error, stackTrace) {
@@ -282,6 +345,7 @@ class _HuginnAppState extends State<HuginnApp> {
     try {
       final initialization = NotificationService.init(
         onNotificationTap: _handleNotificationTap,
+        onUpdateTap: _handleUpdateNotificationTap,
         requestPermission: await PlatformService.hasActivity(),
       );
       // A macOS permission prompt must wait for the user's decision.
@@ -289,6 +353,7 @@ class _HuginnAppState extends State<HuginnApp> {
           ? await initialization
           : await initialization.timeout(const Duration(seconds: 8));
       if (!mounted) return;
+      setState(() => _notificationsReady = true);
       if (initialChatId != null) {
         _pendingNotificationChatId = initialChatId;
         _scheduleNotificationNavigation();
@@ -339,6 +404,16 @@ class _HuginnAppState extends State<HuginnApp> {
         theme: _service.appearanceSettings.theme(Brightness.light),
         darkTheme: _service.appearanceSettings.theme(Brightness.dark),
         themeMode: _service.appearanceSettings.themeMode,
+        builder: (context, child) => AppUpdateCoordinator(
+          monitor: _updateMonitor,
+          navigatorKey: _navigatorKey,
+          onOpenUpdates: _openUpdates,
+          showNotification: _showUpdateNotification,
+          notificationsReady: _notificationsReady,
+          canPresent: !_loading && !_needsLogin,
+          text: _service.appearanceSettings.text,
+          child: child!,
+        ),
         home: _loading
             ? Scaffold(
                 body: SafeArea(
@@ -2986,6 +3061,7 @@ enum _SettingsSection {
   profile,
   connection,
   general,
+  updates,
   notifications,
   storage,
   appearance,
@@ -2996,7 +3072,14 @@ enum _SettingsSection {
 
 class SettingsScreen extends StatefulWidget {
   final MessengerService service;
-  const SettingsScreen({super.key, required this.service});
+  final bool openUpdates;
+  final UpdateCheck? initialUpdateCheck;
+  const SettingsScreen({
+    super.key,
+    required this.service,
+    this.openUpdates = false,
+    this.initialUpdateCheck,
+  });
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -3012,6 +3095,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _ttl = '1w';
   bool _saving = false;
   _SettingsSection? _section;
+  UpdateCheck? _updateCheck;
   String _t(String en, String ru) =>
       widget.service.appearanceSettings.text(en, ru);
 
@@ -3024,6 +3108,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _iceProfiles = Map.of(c.muninnIce);
     _activeServer = c.muninnAddr;
     _ttl = c.chunkTtl;
+    if (widget.openUpdates) _section = _SettingsSection.updates;
+    _updateCheck = widget.initialUpdateCheck;
+  }
+
+  void _showUpdates(UpdateCheck? check) {
+    setState(() {
+      _section = _SettingsSection.updates;
+      _updateCheck = check;
+    });
   }
 
   @override
@@ -3321,6 +3414,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _SettingsSection.profile => _t('My Profile', 'Мой профиль'),
     _SettingsSection.connection => _t('Connection', 'Соединение'),
     _SettingsSection.general => _t('General', 'Общие настройки'),
+    _SettingsSection.updates => _t('App updates', 'Обновления приложения'),
     _SettingsSection.notifications => _t(
       'Notifications and Sounds',
       'Уведомления и звуки',
@@ -3336,6 +3430,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Icons.person,
     Icons.lan_outlined,
     Icons.settings_outlined,
+    Icons.system_update,
     Icons.notifications_outlined,
     Icons.storage_outlined,
     Icons.brush_outlined,
@@ -3346,6 +3441,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const _colors = [
     Color(0xfff44270),
     Color(0xff41bd62),
+    Color(0xff3598ee),
     Color(0xff3598ee),
     Color(0xfff2544b),
     Color(0xff42bd64),
@@ -3639,9 +3735,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               MessageInputSettingsTile(
                 settings: widget.service.messageInputSettings,
               ),
-              const SizedBox(height: 24),
-              const AppUpdatesSection(),
             ],
+            if (section == _SettingsSection.updates)
+              AppUpdatesSection(
+                initialCheck: _updateCheck,
+                checkOnOpen: widget.openUpdates,
+              ),
             if (section == _SettingsSection.notifications) ...[
               ListTile(
                 contentPadding: EdgeInsets.zero,

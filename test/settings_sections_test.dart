@@ -71,6 +71,7 @@ void main() {
         'profile',
         'connection',
         'general',
+        'updates',
         'notifications',
         'storage',
         'appearance',

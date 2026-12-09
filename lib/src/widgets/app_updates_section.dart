@@ -3,8 +3,15 @@ import 'package:flutter/material.dart';
 import '../services/app_update_service.dart';
 
 class AppUpdatesSection extends StatefulWidget {
-  const AppUpdatesSection({super.key, this.service});
+  const AppUpdatesSection({
+    super.key,
+    this.service,
+    this.initialCheck,
+    this.checkOnOpen = false,
+  });
   final AppUpdateService? service;
+  final UpdateCheck? initialCheck;
+  final bool checkOnOpen;
 
   @override
   State<AppUpdatesSection> createState() => _AppUpdatesSectionState();
@@ -29,7 +36,13 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
   void initState() {
     super.initState();
     _service = widget.service ?? AppUpdateService();
-    _loadVersion();
+    if (widget.initialCheck != null) {
+      _applyCheck(widget.initialCheck!);
+    } else if (widget.checkOnOpen) {
+      _check();
+    } else {
+      _loadVersion();
+    }
   }
 
   Future<void> _loadVersion() async {
@@ -38,6 +51,17 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
       if (mounted) setState(() => _version = version);
     } catch (_) {
       // A manual check retries reading package information and reports errors.
+    }
+  }
+
+  @override
+  void didUpdateWidget(AppUpdatesSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_busy &&
+        widget.initialCheck != null &&
+        widget.initialCheck != oldWidget.initialCheck) {
+      _error = false;
+      _applyCheck(widget.initialCheck!);
     }
   }
 
@@ -57,25 +81,28 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
     try {
       final check = await _service.check();
       if (!mounted) return;
-      setState(() {
-        _version = check.currentVersion;
-        if (check.release == null) {
-          _status = 'No published stable releases yet.';
-        } else if (!check.hasUpdate) {
-          _status = 'You are using the latest version.';
-        } else {
-          _asset = check.release!.asset;
-          _status = _asset == null
-              ? 'Version ${check.release!.version} is available, but there is no '
-                    'installation package for this platform.'
-              : 'Version ${check.release!.version} is available '
-                    '(${(_asset!.size / (1024 * 1024)).toStringAsFixed(1)} MB).';
-        }
-      });
+      setState(() => _applyCheck(check));
     } catch (error) {
       _showError(error);
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _applyCheck(UpdateCheck check) {
+    _version = check.currentVersion;
+    _asset = null;
+    if (check.release == null) {
+      _status = 'No published stable releases yet.';
+    } else if (!check.hasUpdate) {
+      _status = 'You are using the latest version.';
+    } else {
+      _asset = check.release!.asset;
+      _status = _asset == null
+          ? 'Version ${check.release!.version} is available, but there is no '
+                'installation package for this platform.'
+          : 'Version ${check.release!.version} is available '
+                '(${(_asset!.size / (1024 * 1024)).toStringAsFixed(1)} MB).';
     }
   }
 

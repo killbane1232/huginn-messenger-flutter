@@ -42,6 +42,25 @@ class MacOSNotificationService {
     required String chatId,
     required String peerName,
     required String text,
+  }) => _show(
+    id: chatId.hashCode & 0x7fffffff,
+    title: peerName,
+    body: text,
+    payload: chatId,
+  );
+
+  Future<void> showUpdate({
+    required int id,
+    required String title,
+    required String body,
+    required String payload,
+  }) => _show(id: id, title: title, body: body, payload: payload);
+
+  Future<void> _show({
+    required int id,
+    required String title,
+    required String body,
+    required String payload,
   }) async {
     if (!_ready) return;
     // Reflect changes made in System Settings without restarting the app.
@@ -50,17 +69,17 @@ class MacOSNotificationService {
     if (!_notificationsEnabled) return;
 
     await _plugin.show(
-      id: chatId.hashCode & 0x7fffffff,
-      title: peerName,
-      body: text,
-      payload: chatId,
+      id: id,
+      title: title,
+      body: body,
+      payload: payload,
       notificationDetails: DarwinNotificationDetails(
         presentAlert: true,
         presentBanner: true,
         presentList: true,
         presentSound: true,
         presentBadge: false,
-        threadIdentifier: chatId,
+        threadIdentifier: payload,
       ),
     );
   }

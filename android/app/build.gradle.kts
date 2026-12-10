@@ -54,6 +54,9 @@ android {
     }
 
     buildTypes {
+        getByName("profile") {
+            applicationIdSuffix = ".profile"
+        }
         release {
             // Production builds must use the persistent release key. Never sign
             // a release APK with a developer debug key.

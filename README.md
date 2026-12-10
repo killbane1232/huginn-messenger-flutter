@@ -331,6 +331,23 @@ scripts/build-core-libraries.sh android  # только Android, четыре AB
 scripts/build-core-libraries.sh          # Linux и Android
 ```
 
+### Android profile
+
+```bash
+scripts/build-core-libraries.sh android
+flutter build apk --profile
+```
+
+APK: `build/app/outputs/flutter-apk/app-profile.apk`. Приложение называется
+`Huginn Profile` и использует пакет `com.example.huginn_messenger.profile`,
+поэтому устанавливается рядом с release-версией и хранит данные отдельно.
+После установки запустите приложение на телефоне с USB-отладкой и подключите
+профилировщик:
+
+```bash
+flutter attach --profile --app-id com.example.huginn_messenger.profile
+```
+
 ## Проверка
 
 ```bash

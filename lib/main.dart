@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kProfileMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
@@ -38,6 +39,8 @@ import 'src/models/peer_link.dart';
 import 'src/widgets/share_peer_dialog.dart';
 import 'src/widgets/rename_peer_dialog.dart';
 import 'src/widgets/peer_qr_scanner_screen.dart';
+
+const _appTitle = kProfileMode ? 'Huginn Profile' : 'Huginn Messenger';
 
 void main() {
   runApp(const HuginnApp());
@@ -401,7 +404,7 @@ class _HuginnAppState extends State<HuginnApp> {
       builder: (context, _) => MaterialApp(
         navigatorKey: _navigatorKey,
         scaffoldMessengerKey: _scaffoldMessengerKey,
-        title: 'Huginn Messenger',
+        title: _appTitle,
         debugShowCheckedModeBanner: false,
         theme: _service.appearanceSettings.theme(Brightness.light),
         darkTheme: _service.appearanceSettings.theme(Brightness.dark),
@@ -472,7 +475,7 @@ class _HuginnAppState extends State<HuginnApp> {
                 ),
               )
             : _needsLogin
-            ? FirstLoginScreen(
+            ? FirstLaunchScreen(
                 service: _service,
                 onComplete: () {
                   if (mounted) {
@@ -485,6 +488,35 @@ class _HuginnAppState extends State<HuginnApp> {
       ),
     );
   }
+}
+
+class FirstLaunchScreen extends StatefulWidget {
+  final MessengerService service;
+  final VoidCallback onComplete;
+
+  const FirstLaunchScreen({
+    super.key,
+    required this.service,
+    required this.onComplete,
+  });
+
+  @override
+  State<FirstLaunchScreen> createState() => _FirstLaunchScreenState();
+}
+
+class _FirstLaunchScreenState extends State<FirstLaunchScreen> {
+  bool _connectionConfigured = false;
+
+  @override
+  Widget build(BuildContext context) => _connectionConfigured
+      ? FirstLoginScreen(
+          service: widget.service,
+          onComplete: widget.onComplete,
+        )
+      : SettingsScreen.connectionSetup(
+          service: widget.service,
+          onComplete: () => setState(() => _connectionConfigured = true),
+        );
 }
 
 class FirstLoginScreen extends StatefulWidget {
@@ -1020,7 +1052,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Huginn Messenger'),
+        title: const Text(_appTitle),
         bottom: MuninnConnectionIndicator(service: widget.service),
         centerTitle: true,
         actions: [
@@ -3133,12 +3165,21 @@ class SettingsScreen extends StatefulWidget {
   final MessengerService service;
   final bool openUpdates;
   final UpdateCheck? initialUpdateCheck;
+  final VoidCallback? onConnectionConfigured;
   const SettingsScreen({
     super.key,
     required this.service,
     this.openUpdates = false,
     this.initialUpdateCheck,
-  });
+  }) : onConnectionConfigured = null;
+
+  const SettingsScreen.connectionSetup({
+    super.key,
+    required this.service,
+    required VoidCallback onComplete,
+  }) : onConnectionConfigured = onComplete,
+       openUpdates = false,
+       initialUpdateCheck = null;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -3155,6 +3196,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _saving = false;
   _SettingsSection? _section;
   UpdateCheck? _updateCheck;
+  bool get _connectionSetup => widget.onConnectionConfigured != null;
   String _t(String en, String ru) =>
       widget.service.appearanceSettings.text(en, ru);
 
@@ -3167,7 +3209,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _iceProfiles = Map.of(c.muninnIce);
     _activeServer = c.muninnAddr;
     _ttl = c.chunkTtl;
-    if (widget.openUpdates) _section = _SettingsSection.updates;
+    if (_connectionSetup) {
+      _section = _SettingsSection.connection;
+    } else if (widget.openUpdates) {
+      _section = _SettingsSection.updates;
+    }
     _updateCheck = widget.initialUpdateCheck;
   }
 
@@ -3442,6 +3488,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           : widget.service.saveConfig(updated);
       if (!mounted) return;
       if (ok) {
+        if (_connectionSetup) {
+          widget.onConnectionConfigured!();
+          return;
+        }
         final saved = widget.service.config;
         setState(() {
           _servers = saved.allMuninnServers;
@@ -3564,6 +3614,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
     listenable: widget.service.appearanceSettings,
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
+        if (_connectionSetup) {
+          return PopScope(
+            canPop: !_saving,
+            child: Scaffold(
+              appBar: AppBar(
+                automaticallyImplyLeading: false,
+                title: Text(_t('Connect to Muninn', 'Подключение к Muninn')),
+                bottom: MuninnConnectionIndicator(service: widget.service),
+              ),
+              body: SafeArea(
+                top: false,
+                child: AbsorbPointer(
+                  absorbing: _saving,
+                  child: _sectionBody(_SettingsSection.connection),
+                ),
+              ),
+            ),
+          );
+        }
         final wide = constraints.maxWidth >= 820;
         final section = _section ?? (wide ? _SettingsSection.general : null);
         return PopScope(
@@ -3690,6 +3759,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
             if (section == _SettingsSection.connection) ...[
+              if (_connectionSetup) ...[
+                Text(
+                  _t(
+                    'Set up your Muninn connection, then choose a login or scan a relogin QR code.',
+                    'Настройте подключение к Muninn, затем введите логин или отсканируйте QR-код релогина.',
+                  ),
+                ),
+                const SizedBox(height: 24),
+              ],
               if (!widget.service.config.isRns) ...[
                 _sectionHeader(
                   'Muninn servers',
@@ -3782,10 +3860,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 24),
               FilledButton.icon(
                 onPressed: _saving ? null : _save,
-                icon: const Icon(Icons.save_outlined),
+                icon: Icon(
+                  _connectionSetup ? Icons.arrow_forward : Icons.save_outlined,
+                ),
                 label: Text(
                   _saving
                       ? _t('Saving…', 'Сохранение…')
+                      : _connectionSetup
+                      ? _t('Continue', 'Продолжить')
                       : _t('Save', 'Сохранить'),
                 ),
               ),

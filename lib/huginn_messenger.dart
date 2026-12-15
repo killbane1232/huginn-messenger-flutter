@@ -9,3 +9,4 @@ export 'src/models/rns_settings.dart';
 export 'src/models/app_event.dart';
 export 'src/models/group_chat.dart';
 export 'src/models/saved_messages.dart';
+export 'src/models/send_result.dart';

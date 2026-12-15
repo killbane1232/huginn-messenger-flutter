@@ -55,7 +55,7 @@ Future<void> _writePreviousRelease(String dbPath, File manifest) async {
   );
   final create = library
       .lookupFunction<
-        Int64 Function(Pointer<Utf8>, Pointer<Utf8>),
+        Long Function(Pointer<Utf8>, Pointer<Utf8>),
         int Function(Pointer<Utf8>, Pointer<Utf8>)
       >('messenger_create_with_config');
   const login = 'release-upgrade-fixture';

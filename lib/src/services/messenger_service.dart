@@ -12,6 +12,7 @@ import '../models/group_chat.dart';
 import '../models/saved_messages.dart';
 import '../models/file_download.dart';
 import '../models/file_storage.dart';
+import '../models/send_result.dart';
 import '../ffi/messenger_bridge.dart' as bridge;
 import 'event_poller.dart';
 import 'active_chat.dart';
@@ -51,12 +52,15 @@ class MessengerService {
       _providedChatFolders ??
       ChatFolderLibrary(store: DatabaseChatFolderStore(frontendDatabase));
   int _handle = 0;
+  Future<SendResult>? _activeAttachment;
   bool _useAutoInterface = false;
   String? _currentUserId;
   String? _currentPeerKey;
   String? _currentUsername;
   String? _dbPath;
   String? _lastSendError;
+  SendResult? _lastMessageResult;
+  SendResult? get lastMessageResult => _lastMessageResult;
   MuninnConnectionState _muninnConnectionState =
       MuninnConnectionState.disconnected;
   void Function()? _stopEventListening;
@@ -230,7 +234,7 @@ class MessengerService {
   }
 
   bool applyReloginSignature(String signature) {
-    if (_handle <= 0) return false;
+    if (_handle <= 0 || _activeAttachment != null) return false;
     final r = bridge.messengerApplyReloginSignature(_handle, signature);
     if (!r.contains('"ok"')) return false;
     return _recreate(_currentUsername ?? _config.username, resetCache: true);
@@ -317,7 +321,10 @@ class MessengerService {
 
     final handle = _handle;
     _handle = 0;
-    if (handle > 0) await bridge.messengerDestroyAsync(handle);
+    if (handle > 0) {
+      await _activeAttachment;
+      await bridge.messengerDestroyAsync(handle);
+    }
     await RnsMulticast.setEnabled(false);
     _setMuninnConnectionState(MuninnConnectionState.disconnected);
   }
@@ -401,8 +408,14 @@ class MessengerService {
     _stopEventListening?.call();
     _stopEventListening = null;
     if (_handle > 0) {
-      bridge.messengerDestroy(_handle);
+      final handle = _handle;
       _handle = 0;
+      final active = _activeAttachment;
+      if (active == null) {
+        bridge.messengerDestroy(handle);
+      } else {
+        unawaited(active.then((_) => bridge.messengerDestroyAsync(handle)));
+      }
     }
     _eventCtrl.close();
     _peersCtrl.close();
@@ -558,7 +571,7 @@ class MessengerService {
           .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
           .where((message) => !message.isHidden)
           .toList();
-      _rememberFilePaths(messages);
+      _rememberFilePaths(messages, history: true);
       return messages;
     } catch (_) {
       return [];
@@ -583,7 +596,7 @@ class MessengerService {
           .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
           .where((message) => !message.isHidden)
           .toList();
-      _rememberFilePaths(list);
+      _rememberFilePaths(list, history: true);
       if (offset == 0) {
         if (list.isEmpty) {
           forgetMessagePreview(peerId);
@@ -597,12 +610,15 @@ class MessengerService {
     }
   }
 
+  /// Keep the established text contract: true when the draft was saved to
+  /// history. Use lastMessageResult to distinguish queueing from a saved error.
   bool sendMessage(
     String to,
     String text, {
     int ttl = 0,
     String? replyToMessageId,
   }) {
+    _lastMessageResult = null;
     if (_handle <= 0) {
       _lastSendError = 'Messenger is not ready';
       return false;
@@ -618,7 +634,9 @@ class MessengerService {
               'reply_parameters': {'message_id': replyToMessageId},
             }),
           );
-    return _acceptSendResult(r);
+    final result = _lastMessageResult = SendResult.fromResponse(r);
+    _lastSendError = result.saved ? null : result.error;
+    return result.saved;
   }
 
   ChatMessage? editMessage(ChatMessage original, String text) {
@@ -671,6 +689,65 @@ class MessengerService {
     );
   }
 
+  /// Use an isolate for native file I/O, encryption and persistence. Allow
+  /// at most one file operation per core, including manual retries.
+  Future<SendResult> sendAttachment(
+    String to,
+    String text,
+    String filePath, {
+    int ttl = 0,
+    String? replyToMessageId,
+  }) => _prepareAttachment(
+    (handle) => bridge.messengerSendAttachmentAsync(
+      handle,
+      jsonEncode({
+        'chat_id': to,
+        'text': text,
+        'files': [filePath],
+        'ttl_seconds': ttl,
+        if (replyToMessageId != null)
+          'reply_parameters': {'message_id': replyToMessageId},
+      }),
+    ),
+  );
+
+  Future<SendResult> retryAttachment(String messageId) => _prepareAttachment(
+    (handle) => bridge.messengerRetryMessageAsync(handle, messageId),
+  );
+
+  Future<SendResult> _prepareAttachment(
+    Future<String> Function(int) run,
+  ) async {
+    if (!isReady) return const SendResult.rejected('Messenger is not ready');
+    if (_activeAttachment != null) {
+      return const SendResult.rejected('Another attachment is being prepared');
+    }
+    final handle = _handle;
+    Future<SendResult> prepare() async {
+      try {
+        return SendResult.fromResponse(await run(handle));
+      } catch (_) {
+        return const SendResult.rejected('Could not prepare attachment');
+      }
+    }
+
+    try {
+      final pending = _activeAttachment = prepare();
+      final result = await pending;
+      if (_handle == handle) {
+        _lastSendError = result.queued ? null : result.error;
+        final msg = result.message;
+        if (msg != null && msg.chatId.isNotEmpty) {
+          rememberMessagePreview(msg.chatId, msg);
+        }
+      }
+      return result;
+    } finally {
+      _activeAttachment = null;
+    }
+  }
+
+  /// Legacy synchronous API. Interactive clients should call sendAttachment.
   bool sendFile(
     String to,
     String text,
@@ -694,7 +771,9 @@ class MessengerService {
               'reply_parameters': {'message_id': replyToMessageId},
             }),
           );
-    return _acceptSendResult(r);
+    final result = SendResult.fromResponse(r);
+    _lastSendError = result.queued ? null : result.error;
+    return result.queued;
   }
 
   bool _acceptSendResult(String response) {
@@ -747,6 +826,29 @@ class MessengerService {
     return r.contains('"ok"');
   }
 
+  Future<StoredFile?> storedFile(String id) async {
+    if (id.isEmpty) return null;
+    final files = await getPersonalFileStorage();
+    return files.where((file) => file.fileId == id).firstOrNull;
+  }
+
+  /// A received path can disappear or be reassigned to a different file.
+  /// Consult native storage before every open, export or forward.
+  Future<String?> localFilePath(FileMeta file, {StoredFile? stored}) async {
+    var path = file.filePath;
+    if (file.fileId.isNotEmpty) {
+      stored ??= await storedFile(file.fileId);
+      if (stored == null || stored.fileId != file.fileId) return null;
+      if (stored.status == DownloadStatus.ready ||
+          stored.status == DownloadStatus.original) {
+        if (stored.localPath.isNotEmpty) path = stored.localPath;
+      } else {
+        return null;
+      }
+    }
+    return path.isNotEmpty && await File(path).exists() ? path : null;
+  }
+
   Future<List<FileDownload>> getFileDownloads() async {
     if (!isReady) throw StateError('Messenger is not ready');
     final data = jsonDecode(bridge.messengerGetFileDownloads(_handle));
@@ -763,6 +865,16 @@ class MessengerService {
             as Map<String, dynamic>;
     if (data['status'] != 'ok') {
       throw StateError('Failed to cancel download');
+    }
+  }
+
+  Future<void> retryFileDownload(String fileId) async {
+    if (!isReady || fileId.isEmpty) throw StateError('File is unavailable');
+    final response = jsonDecode(
+      await bridge.messengerRetryFileDownload(_handle, fileId),
+    );
+    if (response is! Map || response['status'] != 'ok') {
+      throw StateError('Could not restart download');
     }
   }
 
@@ -794,6 +906,12 @@ class MessengerService {
 
   Future<void> deletePersonalDownloads(List<String> fileIds) async {
     if (!isReady) throw StateError('Messenger is not ready');
+    final generation = runtimeGeneration;
+    final selected = {
+      for (final id in fileIds)
+        if (_filePaths.containsKey(id)) id: _filePaths[id]!,
+    };
+    var success = false;
     try {
       final data =
           jsonDecode(
@@ -806,11 +924,24 @@ class MessengerService {
       if (data['status'] != 'ok') {
         throw StateError('Could not delete selected downloads');
       }
+      success = true;
     } finally {
-      // Also reconcile partial failures, without losing original sent files.
-      _filePaths.removeWhere((_, path) => !File(path).existsSync());
-      _cache.save();
-      await _cache.flush();
+      // Reconcile only the selected IDs, including partial failures. Never
+      // scan the entire account synchronously or remove an existing original.
+      final removed = <String, String>{};
+      for (final entry in selected.entries) {
+        if (generation != runtimeGeneration) break;
+        if (!success && await File(entry.value).exists()) continue;
+        if (generation == runtimeGeneration &&
+            _filePaths[entry.key] == entry.value) {
+          removed[entry.key] = _filePaths.remove(entry.key)!;
+        }
+      }
+      if (runtimeGeneration == generation && removed.isNotEmpty) {
+        _eventCtrl.add(FilesRemovedEvent(removed));
+        _cache.save();
+        await _cache.flush();
+      }
     }
   }
 
@@ -867,16 +998,38 @@ class MessengerService {
 
   bool hasUnreadMessages(String chatId) => _cache.unreadChats.contains(chatId);
 
+  /// Signed messages always identify the account. A bare login is safe for
+  /// old records only when it does not also identify a local contact.
+  bool isOwnMessage(ChatMessage message) {
+    final key = message.authorKey;
+    if (key.isNotEmpty) return key == currentPeerKey;
+    if (message.sendFailed || message.chatId == savedMessagesChatId) {
+      return true;
+    }
+    return isOwnIdentity(message.from, chatId: message.chatId);
+  }
+
+  bool isOwnIdentity(String identity, {String? chatId}) {
+    if (identity.isEmpty) return false;
+    if (identity == currentPeerKey || identity == currentUserId) return true;
+    if (identity != currentUsername) return false;
+    if (chatId != currentPeerKey &&
+        chatId != null &&
+        chatId.startsWith('$identity:')) {
+      return false;
+    }
+    return !peers.any(
+      (peer) => peer.key != currentPeerKey && peer.displayLogin == identity,
+    );
+  }
+
   /// Track live arrivals only; loading history or previews must not mark a chat.
   void markMessageUnread(ChatMessage message) {
     if (message.isHidden) return;
-    final username = currentUsername;
     if (message.chatId.isEmpty ||
         message.chatId == savedMessagesChatId ||
         message.from.isEmpty ||
-        message.from == currentUserId ||
-        message.from == username ||
-        (username != null && message.from.startsWith('$username:')) ||
+        isOwnMessage(message) ||
         _hiddenChatIds.contains(message.chatId) ||
         _deletedMessageIds.contains(message.msgId)) {
       return;
@@ -919,12 +1072,19 @@ class MessengerService {
     _cache.save();
   }
 
-  void _rememberFilePaths(Iterable<ChatMessage> messages) {
+  void _rememberFilePaths(
+    Iterable<ChatMessage> messages, {
+    bool history = false,
+  }) {
     var changed = false;
     for (final message in messages) {
       for (final file in message.files) {
         if (file.fileId.isNotEmpty && file.filePath.isNotEmpty) {
           _filePaths[file.fileId] = file.filePath;
+          changed = true;
+        } else if (history && _filePaths.remove(file.fileId) != null) {
+          // History is resolved by the core. A missing path invalidates an
+          // old thumbnail, even if another download now has the same name.
           changed = true;
         }
       }

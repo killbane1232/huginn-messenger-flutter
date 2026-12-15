@@ -93,11 +93,7 @@ class MessageNotificationDispatcher {
             service.acknowledgeNotification(message.msgId);
             continue;
           }
-          final username = service.currentUsername;
-          final own =
-              message.from == service.currentUserId ||
-              message.from == username ||
-              (username != null && message.from.startsWith('$username:'));
+          final own = service.isOwnMessage(message);
           if (!own && !service.wasMessageNotified(message.msgId)) {
             final chatId = message.chatId.isEmpty
                 ? message.from
@@ -116,7 +112,7 @@ class MessageNotificationDispatcher {
             }
             final peer = Peer.findByIdentity(
               service.peers,
-              message.from,
+              message.authorKey.isEmpty ? message.from : message.authorKey,
               preferredKey: chatId,
             );
             if (peer != null) name = peer.displayName;

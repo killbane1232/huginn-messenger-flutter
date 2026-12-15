@@ -48,3 +48,9 @@ class FileReadyEvent extends AppEvent {
     required this.senderId,
   }) : super('file_ready');
 }
+
+/// A removed copy must disappear from an already-open chat as well as history.
+class FilesRemovedEvent extends AppEvent {
+  final Map<String, String> paths;
+  FilesRemovedEvent(this.paths) : super('files_removed');
+}

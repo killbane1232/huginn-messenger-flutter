@@ -73,15 +73,17 @@ class _Messenger extends MessengerService {
   }
 
   @override
-  bool sendFile(
+  Future<SendResult> sendAttachment(
     String to,
     String text,
     String filePath, {
     int ttl = 0,
     String? replyToMessageId,
-  }) {
+  }) async {
     sentFiles.add(filePath);
-    return sendMessage(to, text, ttl: ttl, replyToMessageId: replyToMessageId);
+    return sendMessage(to, text, ttl: ttl, replyToMessageId: replyToMessageId)
+        ? const SendResult.queued()
+        : const SendResult.rejected('Failure');
   }
 
   @override

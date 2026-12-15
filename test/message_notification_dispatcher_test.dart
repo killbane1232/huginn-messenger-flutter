@@ -20,6 +20,8 @@ class InboxService extends MessengerService {
   @override
   int get runtimeGeneration => generation;
   @override
+  String get currentPeerKey => 'me:mine';
+  @override
   String get currentUserId => 'my-id';
   @override
   String get currentUsername => 'me';
@@ -57,6 +59,49 @@ ChatMessage message(String id, {String chatId = 'alice:key'}) =>
     });
 
 void main() {
+  test(
+    'private and group alerts use the signed author even when my login matches',
+    () async {
+      final service = InboxService()
+        ..localPeers = [
+          Peer(login: 'me', signatureKey: 'other', customName: 'Another me'),
+        ];
+      addTearDown(service.dispose);
+      for (final chat in ['me:other', 'group']) {
+        for (final key in ['me:mine', 'me:other']) {
+          service.pending.add(
+            ChatMessage(
+              chatId: chat,
+              from: 'me',
+              authorKey: key,
+              text: key,
+              msgId: '$chat-$key',
+              timestamp: DateTime.now(),
+            ),
+          );
+        }
+      }
+      final shown = <String>[];
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => true,
+              present:
+                  ({required chatId, required peerName, required text}) async {
+                    shown.add('$chatId $peerName');
+                  },
+              dismiss: (_) async {},
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(shown, ['me:other Another me', 'group Another me']);
+      expect(service.unread, ['me:other', 'group']);
+      expect(service.pending, isEmpty);
+    },
+  );
+
   test(
     'notification uses the private name of the exact peer, not its namesake',
     () async {

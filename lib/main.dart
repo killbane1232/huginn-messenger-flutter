@@ -15,6 +15,10 @@ import 'src/services/rns_connector.dart';
 import 'src/widgets/rns_setup_screen.dart';
 import 'src/services/notification_service.dart';
 import 'src/widgets/downloads_screen.dart';
+import 'src/widgets/forward_picker.dart';
+import 'src/widgets/attachment_progress.dart';
+import 'src/widgets/attachment_details.dart';
+import 'src/services/attachment_batch.dart';
 import 'src/widgets/app_updates_section.dart';
 import 'src/widgets/app_update_coordinator.dart';
 import 'src/services/app_update_monitor.dart';
@@ -1443,6 +1447,8 @@ class _HomeScreenState extends State<HomeScreen> {
     String name,
     Offset position,
   ) async {
+    final t = widget.service.appearanceSettings.text;
+    final generation = widget.service.runtimeGeneration;
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
     final localPosition = overlay.globalToLocal(position);
     final action = await showMenu<String>(
@@ -1483,7 +1489,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   color: Theme.of(context).colorScheme.error,
                 ),
                 const SizedBox(width: 12),
-                const Text('Delete chat'),
+                Text(t('Delete chat', 'Удалить чат')),
               ],
             ),
           ),
@@ -1502,15 +1508,21 @@ class _HomeScreenState extends State<HomeScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Delete chat?'),
+        scrollable: true,
+        title: Text(t('Delete chat?', 'Удалить чат?')),
         content: Text(
-          'Delete "$name" and its message history from this device? '
-          'New messages will bring the chat back. This cannot be undone.',
+          t(
+            'Delete "$name" and its message history from this device? '
+                'New messages will bring the chat back. This cannot be undone.\n\n'
+                'Downloaded files stay in Data and Storage. Unfinished downloads stop unless another chat uses them.',
+            'Удалить «$name» и его историю на этом устройстве? При получении нового сообщения чат появится снова. Восстановить историю нельзя.\n\n'
+                'Скачанные файлы останутся в разделе «Данные и хранилище». Незавершённые загрузки остановятся, если файлы не используются в других чатах.',
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
+            child: Text(t('Cancel', 'Отмена')),
           ),
           FilledButton(
             style: FilledButton.styleFrom(
@@ -1518,15 +1530,26 @@ class _HomeScreenState extends State<HomeScreen> {
               foregroundColor: Theme.of(ctx).colorScheme.onError,
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete'),
+            child: Text(t('Delete', 'Удалить')),
           ),
         ],
       ),
     );
-    if (!mounted || confirmed != true) return;
+    if (!mounted ||
+        confirmed != true ||
+        generation != widget.service.runtimeGeneration) {
+      return;
+    }
     if (!widget.service.deleteChat(chatId)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Failed to delete chat. Try again.')),
+        SnackBar(
+          content: Text(
+            t(
+              'Failed to delete chat. Try again.',
+              'Не удалось удалить чат. Повторите попытку.',
+            ),
+          ),
+        ),
       );
       return;
     }
@@ -1538,6 +1561,33 @@ class _HomeScreenState extends State<HomeScreen> {
       _previewVersions[chatId] = (_previewVersions[chatId] ?? 0) + 1;
     });
     widget.service.forgetMessagePreview(chatId);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          t(
+            'Chat deleted. Downloads kept.',
+            'Чат удалён. Скачанные файлы сохранены.',
+          ),
+        ),
+        action: SnackBarAction(
+          label: t('Manage files', 'Файлы'),
+          onPressed: () {
+            if (!mounted || generation != widget.service.runtimeGeneration) {
+              return;
+            }
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => FileStorageScreen(
+                  service: widget.service,
+                  chunks: false,
+                  detachedOnly: true,
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
   }
 }
 
@@ -1700,18 +1750,6 @@ class ChatScreen extends StatefulWidget {
 
 enum _MessageAction { edit, reply, forward, copy, createSticker, delete, retry }
 
-class _ForwardTarget {
-  final String id;
-  final String name;
-  final bool isGroup;
-
-  const _ForwardTarget({
-    required this.id,
-    required this.name,
-    required this.isGroup,
-  });
-}
-
 class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final _msgCtrl = TextEditingController();
   final _msgFocus = FocusNode();
@@ -1725,6 +1763,24 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   static const int _pageSize = 64;
   StreamSubscription<AppEvent>? _eventSub;
   final List<_AttachedFile> _attachedFiles = [];
+  bool _picking = false;
+  AttachmentBatch? _sending;
+  String _t(String en, String ru) =>
+      widget.service.appearanceSettings.text(en, ru);
+
+  void _notice(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(12, 0, 12, 72),
+          content: Text(text, maxLines: 3, overflow: TextOverflow.ellipsis),
+        ),
+      );
+  }
+
   ChatMessage? _replyingTo;
   final Set<String> _deletedMessageIds = {};
 
@@ -1778,6 +1834,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.service != widget.service ||
         oldWidget.peerId != widget.peerId) {
+      _sending?.stopping = true;
       oldWidget.service.activeChat.hide(this);
       _updateChatVisibility();
     }
@@ -1806,6 +1863,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.service.activeChat.hide(this);
+    _sending?.stopping = true;
     _msgCtrl.dispose();
     _msgFocus.dispose();
     _scrollCtrl.dispose();
@@ -1825,7 +1883,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     });
   }
 
-  void _send() {
+  Future<void> _send() async {
+    if (_sending != null || _picking) return;
     _msgFocus.requestFocus();
     // Keep the composer active after clearing a reply or attachment rebuilds
     // the input area, including sends from Enter and the soft keyboard.
@@ -1840,8 +1899,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final text = _replyingTo == null ? t : _replyText(_replyingTo!, t);
 
     if (_attachedFiles.isEmpty) {
-      bool ok;
-      ok = widget.service.sendMessage(
+      final ok = widget.service.sendMessage(
         widget.peerId,
         text,
         replyToMessageId: _replyingTo?.msgId,
@@ -1863,37 +1921,61 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return;
     }
 
-    final queuedFiles = <_AttachedFile>[];
-    String? sendError;
-    for (var i = 0; i < _attachedFiles.length; i++) {
-      final ok = widget.service.sendFile(
-        widget.peerId,
-        text,
-        _attachedFiles[i].path,
-        replyToMessageId: _replyingTo?.msgId,
-      );
-      if (ok) {
-        queuedFiles.add(_attachedFiles[i]);
-      } else {
-        sendError ??= widget.service.lastSendError;
-      }
-    }
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(sendError ?? '${queuedFiles.length} file(s) queued'),
+    final draft = _msgCtrl.text;
+    final reply = _replyingTo;
+    final selected = List.of(_attachedFiles);
+    final batch = AttachmentBatch([
+      for (final f in selected)
+        AttachmentTransfer(
+          FileMeta(fileId: '', filename: f.name, filePath: f.path),
+          text,
+          replyTo: reply?.msgId,
         ),
-      );
-      if (queuedFiles.isNotEmpty) {
-        final allQueued = queuedFiles.length == _attachedFiles.length;
-        if (allQueued) _msgCtrl.clear();
-        setState(() {
-          _attachedFiles.removeWhere(queuedFiles.contains);
-          if (allQueued) _replyingTo = null;
-        });
+    ]);
+    if (!await _sendBatch(widget.peerId, batch)) return;
+    setState(() {
+      for (final (index, item) in batch.items.indexed) {
+        if (item.persisted) _attachedFiles.remove(selected[index]);
       }
+      if (_attachedFiles.isEmpty) {
+        if (_msgCtrl.text == draft) _msgCtrl.clear();
+        if (identical(_replyingTo, reply)) _replyingTo = null;
+      }
+    });
+    final unsent = batch.items.where((item) => !item.persisted).toList();
+    _notice(
+      [
+        if (batch.queuedCount > 0)
+          _t(
+            '${batch.queuedCount} file(s) queued',
+            'В очереди файлов: ${batch.queuedCount}',
+          ),
+        if (batch.savedCount > 0)
+          _t(
+            '${batch.savedCount} saved but not queued. Tap the failed message to retry.',
+            'Сохранено, но не отправлено: ${batch.savedCount}. Нажмите на сообщение для повтора.',
+          ),
+        if (unsent.isNotEmpty)
+          _t(
+            '${unsent.length} still attached',
+            'Осталось в редакторе: ${unsent.length}',
+          ),
+        if (unsent.isNotEmpty && unsent.first.result != null)
+          unsent.first.result!.error,
+      ].join(' · '),
+    );
+  }
+
+  Future<bool> _sendBatch(String target, AttachmentBatch batch) async {
+    if (_sending != null) return false;
+    final service = widget.service;
+    final generation = service.runtimeGeneration;
+    try {
+      await batch.run(service, target, () => setState(() => _sending = batch));
+    } finally {
+      if (mounted) setState(() => _sending = null);
     }
+    return mounted && service.runtimeGeneration == generation;
   }
 
   bool _sendSticker(String sticker) {
@@ -1946,137 +2028,64 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _msgFocus.requestFocus();
   }
 
-  List<_ForwardTarget> _forwardTargets() {
-    final groups = widget.service.getGroups();
-    final refreshedPeers = widget.service.getPeers();
-    final peers = refreshedPeers.isEmpty
-        ? widget.service.peers
-        : refreshedPeers;
-    final groupIds = groups.map((group) => group.uid).toSet();
-    final targets = <_ForwardTarget>[
-      _ForwardTarget(
-        id: savedMessagesChatId,
-        name: widget.service.savedMessagesName,
-        isGroup: false,
-      ),
-      ...groups.map(
-        (group) =>
-            _ForwardTarget(id: group.uid, name: group.name, isGroup: true),
-      ),
-      ...peers
-          .where((peer) => !groupIds.contains(peer.displayLogin))
-          .map(
-            (peer) => _ForwardTarget(
-              id: peer.key,
-              name: peer.displayName,
-              isGroup: false,
-            ),
-          ),
-    ];
-    final seen = <String>{};
-    return targets.where((target) => seen.add(target.id)).toList();
-  }
-
-  Future<_ForwardTarget?> _chooseForwardTarget() {
-    final targets = _forwardTargets();
-    return showModalBottomSheet<_ForwardTarget>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 520),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-                child: Text(
-                  'Forward to',
-                  style: Theme.of(sheetContext).textTheme.titleLarge,
-                ),
-              ),
-              if (targets.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(20, 8, 20, 24),
-                  child: Text('No conversations available'),
-                )
-              else
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: targets.length,
-                    itemBuilder: (_, index) {
-                      final target = targets[index];
-                      return ListTile(
-                        leading: CircleAvatar(
-                          child: Icon(
-                            target.id == savedMessagesChatId
-                                ? Icons.bookmark
-                                : target.isGroup
-                                ? Icons.group
-                                : Icons.person,
-                          ),
-                        ),
-                        title: Text(target.name),
-                        onTap: () => Navigator.pop(sheetContext, target),
-                      );
-                    },
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Future<void> _forwardMessage(ChatMessage message) async {
-    final target = await _chooseForwardTarget();
-    if (target == null || !mounted) return;
-
+    if (_sending != null) return;
+    final generation = widget.service.runtimeGeneration;
+    final target = await chooseForwardTarget(context, widget.service);
+    if (target == null ||
+        !mounted ||
+        generation != widget.service.runtimeGeneration) {
+      return;
+    }
     final parsed = FormattedMessageText.parse(message.text);
-    final body = parsed.body;
     final author = parsed.forwardedFrom ?? _messageAuthorForFormatting(message);
-    final formattedText = FormattedMessageText.forward(
+    final text = FormattedMessageText.forward(
       author: author,
-      body: body,
+      body: parsed.body,
     );
-    final filePaths = message.files
-        .map((file) => file.resolveLocalPath(widget.service.filePaths))
-        .whereType<String>()
-        .where((path) => File(path).existsSync())
-        .toList();
-
-    var sent = false;
-    if (filePaths.isEmpty) {
-      if (body.isNotEmpty) {
-        sent = widget.service.sendMessage(target.id, formattedText);
+    if (message.files.isEmpty) {
+      final saved = widget.service.sendMessage(target.id, text);
+      final result = widget.service.lastMessageResult;
+      _notice(
+        saved && result?.queued == false
+            ? _t(
+                'Saved in the destination chat. Retry the failed message there.',
+                'Сохранено в чате получателя. Повторите отправку из этого чата.',
+              )
+            : saved
+            ? _t('Message forwarded', 'Сообщение переслано')
+            : _t('Failed to forward message', 'Не удалось переслать сообщение'),
+      );
+      return;
+    }
+    final batch = AttachmentBatch([
+      for (final (index, file) in message.files.indexed)
+        AttachmentTransfer(
+          file,
+          index == 0
+              ? text
+              : FormattedMessageText.forward(
+                  author: author,
+                  body: '[Attachment]',
+                ),
+        ),
+    ]);
+    while (mounted && widget.service.runtimeGeneration == generation) {
+      if (!await _sendBatch(target.id, batch)) return;
+      if (batch.done) {
+        _notice(
+          _t(
+            'Message forwarded to ${target.name}',
+            'Переслано в ${target.name}',
+          ),
+        );
+        return;
       }
-    } else {
-      for (var i = 0; i < filePaths.length; i++) {
-        final attachmentText = i == 0
-            ? formattedText
-            : FormattedMessageText.forward(
-                author: author,
-                body: '[Attachment]',
-              );
-        sent =
-            widget.service.sendFile(target.id, attachmentText, filePaths[i]) ||
-            sent;
+      if (!mounted ||
+          !await confirmFailedForwards(context, target.name, batch, _t)) {
+        return;
       }
     }
-
-    if (!mounted) return;
-    final missingFiles = filePaths.length < message.files.length;
-    final text = sent
-        ? missingFiles
-              ? 'Message forwarded; unavailable attachments were skipped'
-              : 'Message forwarded'
-        : message.files.isNotEmpty
-        ? 'Attachment is not available for forwarding'
-        : 'Failed to forward message';
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
   Future<void> _showMessageMenu(ChatMessage message, Offset position) async {
@@ -2089,7 +2098,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         Offset.zero & overlay.size,
       ),
       items: [
-        if (message.from == widget.service.currentUsername &&
+        if (widget.service.isOwnMessage(message) &&
             !message.isHidden &&
             message.msgId.isNotEmpty)
           const PopupMenuItem(
@@ -2109,7 +2118,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               title: Text('Скопировать текст'),
             ),
           ),
-        if (message.sendFailed) ...[
+        if (message.sendFailed && widget.service.isOwnMessage(message)) ...[
           const PopupMenuItem(
             value: _MessageAction.delete,
             child: ListTile(
@@ -2187,7 +2196,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           );
         }
       case _MessageAction.retry:
-        final updated = widget.service.retryMessage(message.msgId);
+        ChatMessage? updated;
+        if (message.files.isEmpty) {
+          updated = widget.service.retryMessage(message.msgId);
+        } else {
+          final transfer = AttachmentTransfer(
+            message.files.first,
+            message.text,
+            retryId: message.msgId,
+          );
+          if (!await _sendBatch(widget.peerId, AttachmentBatch([transfer]))) {
+            return;
+          }
+          if (!mounted) return;
+          if (transfer.queued) updated = transfer.result?.message;
+        }
         if (updated != null) {
           _appendMessage(updated);
         } else {
@@ -2229,15 +2252,46 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _pickFile() async {
-    final result = await FilePicker.pickFiles(allowMultiple: true);
-    if (result == null || result.files.isEmpty) return;
-    setState(() {
-      for (final f in result.files) {
-        if (f.path != null) {
-          _attachedFiles.add(_AttachedFile(path: f.path!, name: f.name));
-        }
+    if (_picking || _sending != null) return;
+    final generation = widget.service.runtimeGeneration;
+    final chat = widget.peerId;
+    setState(() => _picking = true);
+    try {
+      final result = await FilePicker.pickFiles(allowMultiple: true);
+      if (!mounted ||
+          generation != widget.service.runtimeGeneration ||
+          chat != widget.peerId ||
+          result == null ||
+          result.files.isEmpty) {
+        return;
       }
-    });
+      final files = [
+        for (final file in result.files)
+          if (file.path != null && file.path!.trim().isNotEmpty)
+            _AttachedFile(path: file.path!, name: file.name),
+      ];
+      setState(() => _attachedFiles.addAll(files));
+      final skipped = result.files.length - files.length;
+      if (skipped > 0) {
+        _notice(
+          _t(
+            '$skipped file(s) have no local path. Save a copy and try again.',
+            'Нет локального пути для $skipped файлов. Сохраните копию и попробуйте снова.',
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        _notice(
+          _t(
+            'Could not select files. Try again.',
+            'Не удалось выбрать файлы. Повторите попытку.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
   }
 
   void _removeFile(int index) {
@@ -2253,11 +2307,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   String _peerNameForDisplay(String identity) {
-    final username = widget.service.currentUsername;
-    final userId = widget.service.currentUserId;
-    if (identity == username ||
-        identity == userId ||
-        (username != null && identity.startsWith('$username:'))) {
+    if (widget.service.isOwnIdentity(identity, chatId: widget.peerId)) {
       return 'You';
     }
     return _peerLoginForDisplay(
@@ -2306,6 +2356,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   ),
                 ),
               ),
+              _fileActions(f, own, colorScheme),
             ],
           ),
         ),
@@ -2314,26 +2365,46 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openFile(FileMeta file) async {
-    final path = file.resolveLocalPath(widget.service.filePaths);
-    if (path == null || path.isEmpty || !await File(path).exists()) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('File is not available yet')),
+    final service = widget.service;
+    final generation = service.runtimeGeneration;
+    try {
+      final path = await service.localFilePath(file);
+      if (!mounted || service.runtimeGeneration != generation) return;
+      if (path == null) {
+        await showAttachmentDetails(context, service, file);
+        return;
+      }
+      if (!await PlatformService.openFile(path) && mounted) {
+        _notice(
+          _t('No app could open this file', 'Не удалось открыть этот файл'),
         );
       }
-      return;
-    }
-
-    final opened = await PlatformService.openFile(path);
-    if (!opened && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No app could open this file')),
-      );
+    } catch (_) {
+      if (mounted) await showAttachmentDetails(context, service, file);
     }
   }
 
+  Widget _fileActions(FileMeta file, bool own, ColorScheme colors) =>
+      IconButton(
+        visualDensity: VisualDensity.compact,
+        iconSize: 18,
+        tooltip: _t('File details', 'Сведения о файле'),
+        icon: Icon(
+          Icons.more_vert,
+          color: own ? colors.onPrimary : colors.onSurface,
+        ),
+        onPressed: () => showAttachmentDetails(context, widget.service, file),
+      );
+
   void _onEvent(AppEvent e) {
     if (e is PeersEvent) {
+      if (mounted) setState(() {});
+      return;
+    }
+    if (e is FilesRemovedEvent) {
+      for (final path in e.paths.values) {
+        unawaited(FileImage(File(path)).evict());
+      }
       if (mounted) setState(() {});
       return;
     }
@@ -2492,14 +2563,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    bool isMe(String from) {
-      final username = widget.service.currentUsername;
-      final userId = widget.service.currentUserId;
-      return from == username ||
-          from == userId ||
-          (username != null && from.startsWith('$username:'));
-    }
-
     return Scaffold(
       appBar: AppBar(
         title: Column(
@@ -2579,7 +2642,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         }
                         final idx = _msgs.length - 1 - i;
                         final m = _msgs[idx];
-                        final own = m.sendFailed || isMe(m.from);
+                        final own = widget.service.isOwnMessage(m);
                         final startsDay =
                             idx == 0 ||
                             !DateUtils.isSameDay(
@@ -2597,6 +2660,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       },
                     ),
             ),
+            if (_sending case final batch?)
+              AttachmentProgress(
+                batch: batch,
+                text: _t,
+                onStop: () => setState(() => batch.stopping = true),
+              ),
             if (_attachedFiles.isNotEmpty) _attachedFilesBar(colorScheme),
             _inputBar(colorScheme),
           ],
@@ -2651,7 +2720,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             Padding(
               padding: const EdgeInsets.only(left: 12, bottom: 2),
               child: Text(
-                _peerNameForDisplay(m.from),
+                _peerNameForDisplay(m.authorKey.isEmpty ? m.from : m.authorKey),
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
@@ -2772,34 +2841,44 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       if (m.files.isNotEmpty)
                         ...m.files.map((f) {
                           final isImage = _isImageFile(f.filename);
-                          final filePath = f.resolveLocalPath(
-                            widget.service.filePaths,
-                          );
-                          if (isImage && filePath != null) {
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: GestureDetector(
-                                onTap: () => _openFile(f),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: ConstrainedBox(
-                                    constraints: BoxConstraints(
-                                      maxHeight:
-                                          MediaQuery.sizeOf(context).height *
-                                          0.6,
-                                    ),
-                                    child: Image.file(
-                                      File(filePath),
-                                      width:
-                                          MediaQuery.sizeOf(context).width *
-                                          0.6,
-                                      fit: BoxFit.contain,
-                                      errorBuilder: (_, _, _) =>
-                                          _buildFileRow(f, own, colorScheme),
+                          final filePath = f.fileId.isEmpty
+                              ? f.filePath
+                              : widget.service.filePaths[f.fileId];
+                          if (isImage &&
+                              filePath != null &&
+                              filePath.isNotEmpty) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: GestureDetector(
+                                    onTap: () => _openFile(f),
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxHeight:
+                                              MediaQuery.sizeOf(
+                                                context,
+                                              ).height *
+                                              0.6,
+                                        ),
+                                        child: Image.file(
+                                          File(filePath),
+                                          width:
+                                              MediaQuery.sizeOf(context).width *
+                                              0.6,
+                                          fit: BoxFit.contain,
+                                          errorBuilder: (_, _, _) =>
+                                              Text(f.filename),
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
+                                _fileActions(f, own, colorScheme),
+                              ],
                             );
                           }
                           return _buildFileRow(f, own, colorScheme);
@@ -2896,7 +2975,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (message.isGroupInvitation) return child;
     final platform = theme.platform;
 
-    if (message.sendFailed) {
+    if (message.sendFailed && own) {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapUp: (details) => _showMessageMenu(message, details.globalPosition),
@@ -2968,7 +3047,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               avatar: const Icon(Icons.insert_drive_file, size: 16),
               label: Text(f.name, style: const TextStyle(fontSize: 13)),
               deleteIcon: const Icon(Icons.close, size: 16),
-              onDeleted: () => _removeFile(i),
+              onDeleted: _sending != null ? null : () => _removeFile(i),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(20),
               ),
@@ -3012,7 +3091,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _peerNameForDisplay(message.from),
+                          _peerNameForDisplay(
+                            message.authorKey.isEmpty
+                                ? message.from
+                                : message.authorKey,
+                          ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -3048,7 +3131,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               IconButton(
                 icon: const Icon(Icons.attach_file),
                 tooltip: 'Attach file',
-                onPressed: _pickFile,
+                onPressed: _picking || _sending != null ? null : _pickFile,
               ),
               IconButton(
                 icon: const Icon(Icons.emoji_emotions_outlined),
@@ -3106,7 +3189,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               const SizedBox(width: 4),
               TextFieldTapRegion(
                 child: FilledButton(
-                  onPressed: _send,
+                  onPressed: _picking || _sending != null ? null : _send,
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(46, 46),
                     padding: const EdgeInsets.all(0),
@@ -3148,11 +3231,13 @@ class SettingsScreen extends StatefulWidget {
   final MessengerService service;
   final bool openUpdates;
   final UpdateCheck? initialUpdateCheck;
+  final AppUpdateService? updateService;
   const SettingsScreen({
     super.key,
     required this.service,
     this.openUpdates = false,
     this.initialUpdateCheck,
+    this.updateService,
   });
 
   @override
@@ -3165,6 +3250,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _saving = false;
   _SettingsSection? _section;
   UpdateCheck? _updateCheck;
+  AppUpdatesController? _updates;
   String _t(String en, String ru) =>
       widget.service.appearanceSettings.text(en, ru);
 
@@ -3189,6 +3275,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    _updates?.dispose();
     _uCtrl.dispose();
     super.dispose();
   }
@@ -3651,6 +3738,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
             if (section == _SettingsSection.updates)
               AppUpdatesSection(
+                controller: _updates ??= AppUpdatesController(
+                  service: widget.updateService,
+                ),
                 initialCheck: _updateCheck,
                 checkOnOpen: widget.openUpdates,
               ),

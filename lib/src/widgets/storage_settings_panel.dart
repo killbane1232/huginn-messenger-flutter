@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../models/file_storage.dart';
 import '../services/messenger_service.dart';
 import 'downloads_screen.dart';
+import '../models/chat_message.dart';
+import 'attachment_details.dart';
 
 class StorageSettingsPanel extends StatelessWidget {
   const StorageSettingsPanel({super.key, required this.service});
@@ -72,9 +74,11 @@ class FileStorageScreen extends StatefulWidget {
     super.key,
     required this.service,
     required this.chunks,
+    this.detachedOnly = false,
   });
   final MessengerService service;
   final bool chunks;
+  final bool detachedOnly;
 
   @override
   State<FileStorageScreen> createState() => _FileStorageScreenState();
@@ -95,6 +99,8 @@ class _FileStorageScreenState extends State<FileStorageScreen> {
     _refresh();
   }
 
+  bool _selectable(StoredFile item) => widget.chunks || item.canDelete;
+
   Future<void> _refresh() async {
     final request = ++_request;
     try {
@@ -103,10 +109,12 @@ class _FileStorageScreenState extends State<FileStorageScreen> {
       setState(() {
         _files = files
             .where(
-              (f) => widget.chunks ? f.chunkCount > 0 : f.localPath.isNotEmpty,
+              (f) =>
+                  (!widget.detachedOnly || !f.referenced) &&
+                  (widget.chunks ? f.chunkCount > 0 : f.localPath.isNotEmpty),
             )
             .toList();
-        _selected.retainAll(_files!.map((f) => f.fileId));
+        _selected.retainAll(_files!.where(_selectable).map((f) => f.fileId));
         _failed = false;
       });
     } catch (_) {
@@ -202,6 +210,7 @@ class _FileStorageScreenState extends State<FileStorageScreen> {
   @override
   Widget build(BuildContext context) {
     final files = _files;
+    final selectable = files?.where(_selectable).toList() ?? [];
     final selectedBytes =
         files
             ?.where((f) => _selected.contains(f.fileId))
@@ -214,7 +223,9 @@ class _FileStorageScreenState extends State<FileStorageScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          widget.chunks
+          widget.detachedOnly
+              ? _t('Files from deleted chats', 'Файлы удалённых чатов')
+              : widget.chunks
               ? _t('File chunks', 'Чанки файлов')
               : _t('Downloaded files', 'Загруженные файлы'),
         ),
@@ -279,16 +290,16 @@ class _FileStorageScreenState extends State<FileStorageScreen> {
                   ),
                 ],
               ),
-            if (files != null && files.isNotEmpty)
+            if (selectable.isNotEmpty)
               CheckboxListTile(
                 title: Text(_t('Select all', 'Выбрать все')),
-                value: _selected.length == files.length,
+                value: _selected.length == selectable.length,
                 onChanged: _busy
                     ? null
                     : (value) => setState(() {
                         _selected.clear();
                         if (value == true) {
-                          _selected.addAll(files.map((f) => f.fileId));
+                          _selected.addAll(selectable.map((f) => f.fileId));
                         }
                       }),
               ),
@@ -309,18 +320,49 @@ class _FileStorageScreenState extends State<FileStorageScreen> {
                       itemCount: files.length,
                       itemBuilder: (context, index) {
                         final file = files[index];
+                        final details = IconButton(
+                          tooltip: _t('File details', 'Сведения о файле'),
+                          icon: const Icon(Icons.more_vert),
+                          onPressed: _busy
+                              ? null
+                              : () => showAttachmentDetails(
+                                  context,
+                                  widget.service,
+                                  FileMeta(
+                                    fileId: file.fileId,
+                                    filename: file.displayName,
+                                    filePath: file.localPath,
+                                  ),
+                                ),
+                        );
+                        final subtitle = Text(
+                          [
+                            if (widget.chunks)
+                              '${file.chunkCount} ${_t('chunks', 'чанков')} · ${_bytes(file.chunkBytes)}'
+                            else
+                              _bytes(file.downloadBytes),
+                            if (!file.referenced && !widget.detachedOnly)
+                              _t('Deleted chat', 'Чат удалён'),
+                            if (!_selectable(file))
+                              _t('Protected copy', 'Защищённая копия'),
+                          ].join(' · '),
+                        );
+                        if (!_selectable(file)) {
+                          return ListTile(
+                            key: ValueKey(file.fileId),
+                            title: Text(file.displayName),
+                            subtitle: subtitle,
+                            trailing: details,
+                          );
+                        }
                         return CheckboxListTile(
                           key: ValueKey(file.fileId),
                           value: _selected.contains(file.fileId),
                           title: Text(file.displayName),
-                          subtitle: Text(
-                            widget.chunks
-                                ? '${file.chunkCount} ${_t('chunks', 'чанков')} · ${_bytes(file.chunkBytes)}'
-                                : _bytes(file.downloadBytes),
-                          ),
-                          secondary: const Icon(
-                            Icons.insert_drive_file_outlined,
-                          ),
+                          subtitle: subtitle,
+                          secondary: widget.chunks
+                              ? const Icon(Icons.insert_drive_file_outlined)
+                              : details,
                           onChanged: _busy
                               ? null
                               : (value) => setState(() {

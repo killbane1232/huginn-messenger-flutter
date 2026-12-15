@@ -37,11 +37,7 @@ class RnsConnector {
     RnsSettings saved,
   ) async {
     await store.writeConfig(saved);
-    return service.init(
-      muninnAddr: saved.address,
-      rnsConfig: store.configPath,
-      useAutoInterface: saved.usesAuto,
-    );
+    return service.initFromStore(store, saved);
   }
 
   factory RnsConnector.forService(
@@ -60,12 +56,7 @@ class RnsConnector {
       activate: (settings, verify) async {
         // Never race cancellation against native initialization: shutdown must
         // wait for its handle before another core can be created.
-        final ok = await service.init(
-          muninnAddr: settings.address,
-          dbPath: dbPath,
-          rnsConfig: store.configPath,
-          useAutoInterface: settings.usesAuto,
-        );
+        final ok = await service.initFromStore(store, settings, dbPath: dbPath);
         if (!ok || !verify) return ok;
         control.check();
         if (service.muninnConnectionState == MuninnConnectionState.connected) {

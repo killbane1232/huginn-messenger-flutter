@@ -82,11 +82,13 @@ class HuginnApp extends StatefulWidget {
   const HuginnApp({
     super.key,
     this.service,
+    this.backgroundService,
     this.openSettings = RnsSettingsStore.open,
     this.initializeNotifications = NotificationService.init,
   });
 
   final MessengerService? service;
+  final AndroidBackgroundService? backgroundService;
   final Future<RnsSettingsStore> Function() openSettings;
   final Future<String?> Function({
     required void Function(String) onNotificationTap,
@@ -101,6 +103,8 @@ class HuginnApp extends StatefulWidget {
 
 class _HuginnAppState extends State<HuginnApp> {
   late final _service = widget.service ?? MessengerService();
+  late final _background =
+      widget.backgroundService ?? AndroidBackgroundService();
   late final _connectionLifecycle = ConnectionLifecycle(
     onResume: _resumeConnection,
   );
@@ -118,7 +122,7 @@ class _HuginnAppState extends State<HuginnApp> {
   late final _notificationDispatcher = MessageNotificationDispatcher(_service);
   final _updateMonitor = AppUpdateMonitor();
   bool _notificationsReady = false;
-  Future<void>? _platformServicesInitialization;
+  Future<void>? _notificationInitialization;
   GlobalKey<_SettingsScreenState>? _updatesScreenKey;
   Route<void>? _updatesRoute;
   Future<void>? _updatesNavigation;
@@ -133,10 +137,8 @@ class _HuginnAppState extends State<HuginnApp> {
 
   Future<void> _resumeConnection(Duration away) async {
     if (_loading || _needsNetwork) return;
-    await PlatformService.resume();
+    _initPlatformServices();
     _service.wakeConnections();
-    unawaited(_initPlatformServices());
-    if (!mounted) return;
     if (away < const Duration(seconds: 30) &&
         _service.muninnConnectionState == MuninnConnectionState.connected) {
       return;
@@ -155,8 +157,8 @@ class _HuginnAppState extends State<HuginnApp> {
     _rnsProgress.dispose();
     _notificationDispatcher.dispose();
     _updateMonitor.dispose();
+    unawaited(_background.dispose());
     _service.dispose();
-    PlatformService.dispose();
     super.dispose();
   }
 
@@ -334,7 +336,7 @@ class _HuginnAppState extends State<HuginnApp> {
 
   void _showConnectedSession() {
     if (!mounted) return;
-    unawaited(_initPlatformServices());
+    _initPlatformServices();
     setState(() {
       _loading = false;
       _needsNetwork = false;
@@ -369,23 +371,23 @@ class _HuginnAppState extends State<HuginnApp> {
     _rnsConnector?.cancel();
   }
 
-  Future<void> _initPlatformServices() =>
-      _platformServicesInitialization ??= _initializePlatformServices()
-          .whenComplete(() => _platformServicesInitialization = null);
+  void _initPlatformServices() {
+    // Neither a foreground-service restriction nor a permission prompt
+    // should defer the RNS wake-up or the other platform task.
+    unawaited(_background.ensureStarted(_service.wakeConnections));
+    _notificationInitialization ??= _initializeNotifications().whenComplete(
+      () => _notificationInitialization = null,
+    );
+  }
 
-  Future<void> _initializePlatformServices() async {
+  Future<void> _initializeNotifications() async {
     try {
-      await PlatformService.init(_service).timeout(const Duration(seconds: 8));
-    } catch (error, stackTrace) {
-      debugPrint('Failed to initialize platform services: $error');
-      debugPrintStack(stackTrace: stackTrace);
-    }
-
-    try {
+      final hasActivity = await _background.hasActivity();
+      if (!mounted) return;
       final initialization = widget.initializeNotifications(
         onNotificationTap: _handleNotificationTap,
         onUpdateTap: _handleUpdateNotificationTap,
-        requestPermission: await PlatformService.hasActivity(),
+        requestPermission: hasActivity,
       );
       // A macOS permission prompt must wait for the user's decision.
       final initialChatId = Platform.isMacOS

@@ -1,9 +1,35 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/huginn_messenger.dart';
 
 const destination = 'rns://0123456789abcdef0123456789abcdef';
 
 void main() {
+  test(
+    'an explicit missing RNS file or directory cannot start a profile',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('rns-explicit-');
+      final service = MessengerService();
+      addTearDown(() async {
+        service.dispose();
+        await dir.delete(recursive: true);
+      });
+      for (final path in ['${dir.path}/typo/config', dir.path]) {
+        expect(
+          await service.init(
+            muninnAddr: destination,
+            rnsConfig: path,
+            dbPath: '${dir.path}/core.db',
+          ),
+          isFalse,
+        );
+      }
+      expect(await dir.list().toList(), isEmpty);
+      expect(service.isReady, isFalse);
+    },
+  );
+
   test('only an RNS address and a configuration path start the core', () async {
     final service = MessengerService();
     addTearDown(service.dispose);

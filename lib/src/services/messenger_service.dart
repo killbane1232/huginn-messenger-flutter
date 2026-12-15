@@ -10,6 +10,7 @@ import '../models/chat_message.dart';
 import '../models/history_page.dart';
 import '../models/config.dart';
 import '../models/app_event.dart';
+import '../models/rns_settings.dart';
 import '../models/group_chat.dart';
 import '../models/saved_messages.dart';
 import '../models/file_download.dart';
@@ -24,6 +25,7 @@ import 'chat_folder_library.dart';
 import 'frontend_database.dart';
 import 'sticker_library.dart';
 import 'rns_multicast.dart';
+import 'rns_settings_store.dart';
 import 'message_input_settings.dart';
 import 'appearance_settings.dart';
 
@@ -79,6 +81,7 @@ class MessengerService {
   int _handle = 0;
   Future<SendResult>? _activeAttachment;
   bool _useAutoInterface = false;
+  RnsSettingsStore? _rnsStore;
   String? _currentUserId;
   String? _currentPeerKey;
   String? _currentUsername;
@@ -262,7 +265,8 @@ class MessengerService {
   bool applyReloginSignature(String signature) {
     if (_handle <= 0 ||
         _activeAttachment != null ||
-        _pendingConnectionChanges > 0) {
+        _pendingConnectionChanges > 0 ||
+        !File(_config.rnsConfig).existsSync()) {
       return false;
     }
     final r = bridge.messengerApplyReloginSignature(_handle, signature);
@@ -282,6 +286,48 @@ class MessengerService {
     }
   }
 
+  /// Only the setup flow owns generated configs. An explicit path passed to
+  /// init by another caller must never trigger creation of an empty template.
+  Future<bool> initFromStore(
+    RnsSettingsStore store,
+    RnsSettings settings, {
+    String? dbPath,
+  }) async {
+    final ok = await init(
+      muninnAddr: settings.address,
+      dbPath: dbPath,
+      rnsConfig: store.configPath,
+      useAutoInterface: settings.usesAuto,
+    );
+    if (ok) _rnsStore = store;
+    return ok;
+  }
+
+  Future<bool> _prepareRnsConfig(String path, String address) async {
+    if (await File(path).exists()) return true;
+    final store = _rnsStore;
+    if (store == null ||
+        path != store.configPath ||
+        path != _config.rnsConfig ||
+        address != _config.muninnAddr) {
+      return false;
+    }
+    try {
+      // Rebuild only our missing generated file, never a directory, dangling
+      // link, uncommitted candidate or a path from another connection.
+      if (await FileSystemEntity.type(path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        return false;
+      }
+      final saved = await store.load();
+      if (saved == null || saved.address != address) return false;
+      await store.writeConfig(saved);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> init({
     String? username,
     required String muninnAddr,
@@ -292,7 +338,9 @@ class MessengerService {
   }) async {
     if (isReady) return true;
     muninnAddr = AppConfig.normalizeMuninnAddr(muninnAddr);
-    if (!AppConfig.isValidMuninnAddr(muninnAddr) || rnsConfig.trim().isEmpty) {
+    if (!AppConfig.isValidMuninnAddr(muninnAddr) ||
+        rnsConfig.trim().isEmpty ||
+        !await File(rnsConfig).exists()) {
       return false;
     }
     _setMuninnConnectionState(MuninnConnectionState.connecting);
@@ -406,6 +454,10 @@ class MessengerService {
     }
     return runConnectionChange(() async {
       final saved = config;
+      if (isReady &&
+          !await _prepareRnsConfig(saved.rnsConfig, saved.muninnAddr)) {
+        return false;
+      }
       await stopCore();
       return _startSavedCore(saved);
     });
@@ -416,6 +468,10 @@ class MessengerService {
   Future<bool> _startSavedCore(AppConfig saved) async {
     if (!saved.hasRnsConnection || saved.username.trim().isEmpty) return false;
     try {
+      if (_rnsStore != null &&
+          !await _prepareRnsConfig(saved.rnsConfig, saved.muninnAddr)) {
+        return false;
+      }
       return await init(
         username: saved.username,
         muninnAddr: saved.muninnAddr,
@@ -446,6 +502,9 @@ class MessengerService {
         active.muninnAddr == updated.muninnAddr &&
         active.rnsConfig == updated.rnsConfig) {
       return true;
+    }
+    if (!await _prepareRnsConfig(updated.rnsConfig, updated.muninnAddr)) {
+      return false;
     }
     final result = bridge.messengerSaveConfig(
       _handle,

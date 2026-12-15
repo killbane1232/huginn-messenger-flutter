@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/huginn_messenger.dart';
 import 'package:huginn_messenger/main.dart';
 import 'package:huginn_messenger/src/services/frontend_database.dart';
+import 'package:huginn_messenger/src/services/platform_service.dart';
 import 'package:huginn_messenger/src/services/rns_settings_store.dart';
 import 'package:huginn_messenger/src/widgets/rns_setup_screen.dart';
 
@@ -35,6 +38,17 @@ class _Service extends MessengerService {
   _Service() : super(frontendDatabase: _Database());
   String identity = '550e8400-e29b-41d4-a716-446655440000';
   String? destinationUsed;
+  int wakes = 0;
+  int recoveries = 0;
+
+  @override
+  void wakeConnections() => wakes++;
+
+  @override
+  Future<bool> recoverRnsConnection() async {
+    recoveries++;
+    return true;
+  }
 
   @override
   String get currentUsername => identity;
@@ -67,7 +81,13 @@ void main() {
     store = _Settings();
   });
 
-  Future<void> show(WidgetTester tester, Size size, {String? identity}) async {
+  Future<void> show(
+    WidgetTester tester,
+    Size size, {
+    String? identity,
+    AndroidBackgroundService? backgroundService,
+    List<bool>? permissions,
+  }) async {
     service = _Service();
     if (identity != null) service.identity = identity;
     tester.view.physicalSize = size;
@@ -76,6 +96,7 @@ void main() {
     await tester.pumpWidget(
       HuginnApp(
         service: service,
+        backgroundService: backgroundService,
         openSettings: () async => store,
         // Widget tests run without a desktop notification server or D-Bus.
         initializeNotifications:
@@ -83,7 +104,10 @@ void main() {
               required onNotificationTap,
               required onUpdateTap,
               required requestPermission,
-            }) async => null,
+            }) async {
+              permissions?.add(requestPermission);
+              return null;
+            },
       ),
     );
     await tester.pumpAndSettle();
@@ -156,4 +180,89 @@ void main() {
     expect(find.byType(FirstLoginScreen), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'Android retries service startup without blocking RNS or permissions',
+    (tester) async {
+      const channel = MethodChannel('com.example.huginn_messenger/background');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final permissions = <bool>[];
+      final pending = Completer<bool>();
+      int starts = 0;
+      int stops = 0;
+      int activities = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'startService':
+            starts++;
+            if (starts == 1) {
+              throw PlatformException(code: 'SERVICE_START_FAILED');
+            }
+            if (starts == 2) return pending.future;
+            return true;
+          case 'hasActivity':
+            if (++activities == 1) throw PlatformException(code: 'NO_ACTIVITY');
+            return true;
+          case 'stopService':
+            stops++;
+            return true;
+          default:
+            throw MissingPluginException();
+        }
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      Future<void> networkChanged() async {
+        await messenger.handlePlatformMessage(
+          channel.name,
+          const StandardMethodCodec().encodeMethodCall(
+            const MethodCall('networkChanged'),
+          ),
+          (_) {},
+        );
+      }
+
+      Future<void> resume() async {
+        for (final state in [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        await tester.pump();
+      }
+
+      store.saved = const RnsSettings(destination: destination);
+      await show(
+        tester,
+        const Size(390, 844),
+        backgroundService: AndroidBackgroundService(isAndroid: true),
+        permissions: permissions,
+      );
+      expect(starts, 1);
+      expect(permissions, [false]);
+      await networkChanged();
+      expect(service.wakes, 1);
+      await resume();
+      expect(starts, 2);
+      expect(service.wakes, 2);
+      expect(service.recoveries, 1);
+      expect(permissions, [false, true]);
+      pending.completeError(PlatformException(code: 'SERVICE_START_FAILED'));
+      await tester.pump();
+      await resume();
+      expect(starts, 3);
+      expect(service.wakes, 3);
+      expect(service.recoveries, 2);
+      expect(permissions, [false, true, true]);
+      expect(service.destinationUsed, destination);
+      await tester.pumpWidget(const SizedBox());
+      expect(stops, 1);
+      await networkChanged();
+      expect(service.wakes, 3);
+    },
+  );
 }

@@ -1,62 +1,68 @@
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
-import 'messenger_service.dart';
 import 'notification_service.dart';
 import '../models/message_markdown.dart';
 
-class PlatformService {
+/// The network callback is owned by this Flutter engine. The foreground
+/// service can stop independently, even while the callback remains installed.
+class AndroidBackgroundService {
+  AndroidBackgroundService({bool? isAndroid})
+    : _isAndroid = isAndroid ?? Platform.isAndroid;
+
+  final bool _isAndroid;
+  bool _listening = false;
+  static const _timeout = Duration(seconds: 8);
   static const _androidChannel = MethodChannel(
     'com.example.huginn_messenger/background',
   );
-  static const _platformChannel = MethodChannel(
-    'com.example.huginn_messenger/platform',
-  );
-  static bool _initialized = false;
 
-  static Future<bool> hasActivity() async {
-    if (!Platform.isAndroid) return true;
-    return await _androidChannel.invokeMethod<bool>('hasActivity') ?? false;
-  }
-
-  static Future<void> init(MessengerService service) async {
-    if (_initialized) return;
-    _initialized = true;
-
-    if (Platform.isAndroid) {
-      _androidChannel.setMethodCallHandler((call) async {
-        if (call.method == "networkChanged") service.wakeConnections();
-      });
-      await _startAndroidService();
-      // Keep the core default next to the database in the app's private
-      // directory. Exporting a copy is an explicit document-picker action.
+  Future<bool> hasActivity() async {
+    if (!_isAndroid) return true;
+    try {
+      return await _androidChannel
+              .invokeMethod<bool>('hasActivity')
+              .timeout(_timeout) ??
+          false;
+    } catch (_) {
+      // Initialize without a permission prompt until an Activity is available.
+      return false;
     }
   }
 
-  static Future<void> dispose() async {
-    if (!_initialized) return;
-    if (Platform.isAndroid) {
-      await _stopAndroidService();
+  Future<void> ensureStarted(void Function() onNetworkChanged) async {
+    if (!_isAndroid) return;
+    try {
+      if (!_listening) {
+        _androidChannel.setMethodCallHandler((call) async {
+          if (call.method == 'networkChanged') onNetworkChanged();
+        });
+        _listening = true;
+      }
+      // MessengerRuntime checks BackgroundService.running on each request.
+      // Retry on every resume, including after a denied background start.
+      await _androidChannel
+          .invokeMethod<bool>('startService')
+          .timeout(_timeout);
+    } catch (_) {
+      // Foreground messaging and network callbacks remain available.
     }
-    _initialized = false;
   }
 
-  static Future<void> resume() async {
-    if (_initialized && Platform.isAndroid) {
-      // Android may have stopped the service while the Flutter engine survived.
-      await _startAndroidService();
-    }
-  }
-
-  static Future<void> _startAndroidService() async {
-    await _androidChannel.invokeMethod('startService');
-  }
-
-  static Future<void> _stopAndroidService() async {
+  Future<void> dispose() async {
+    if (!_listening) return;
+    _androidChannel.setMethodCallHandler(null);
+    _listening = false;
     try {
       await _androidChannel.invokeMethod('stopService');
     } catch (_) {}
   }
+}
+
+class PlatformService {
+  static const _platformChannel = MethodChannel(
+    'com.example.huginn_messenger/platform',
+  );
 
   static Future<void> openNotificationSettings() async {
     if (Platform.isMacOS) {

@@ -65,6 +65,7 @@ void main() {
     final service = MessengerService();
     addTearDown(service.dispose);
     await expectLater(service.getHistoryPage('a'), failure);
+    await expectLater(service.getChatPreviews(['a']), failure);
     await expectLater(service.getMessagesPaginated('a'), failure);
     await expectLater(service.getMessages('a'), failure);
     expect(service.messagePreviews, isEmpty);
@@ -123,6 +124,16 @@ void main() {
         original.map((m) => m.msgId),
       );
       expect((await service.getHistoryPage(chat)).messages, hasLength(6));
+      final group = await service.createGroup('active group');
+      expect(service.sendMessage(group!.uid, 'group message'), isTrue);
+      final previews = await service.getChatPreviews([
+        chat,
+        group.uid,
+        ...List.generate(1000, (i) => 'empty-$i'),
+      ]);
+      expect(previews.keys, unorderedEquals([chat, group.uid]));
+      expect(previews[chat]!.text, 'new arrival');
+      expect(previews[group.uid]!.text, 'group message');
     },
     skip: Platform.environment['HUGINN_NATIVE_TESTS'] != '1',
   );

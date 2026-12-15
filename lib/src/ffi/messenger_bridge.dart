@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:ffi/ffi.dart';
 import '../models/config.dart';
 import '../models/history_page.dart';
+import '../models/chat_message.dart';
 
 DynamicLibrary _load() {
   if (Platform.isIOS) {
@@ -261,6 +262,20 @@ Future<HistoryPage> messengerGetHistoryPage(
     'before': ?before,
   });
   return HistoryPage.decode(response, before: before);
+});
+
+final _getChatPreviews = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
+  'messenger_get_chat_previews',
+);
+
+Future<Map<String, ChatMessage>> messengerGetChatPreviews(
+  int handle,
+  Set<String> chatIds,
+) => Isolate.run(() {
+  final response = _queryJson(_getChatPreviews, handle, {
+    'chat_ids': chatIds.toList(),
+  });
+  return HistoryPage.decodePreviews(response, chatIds);
 });
 
 String messengerGetMessages(int handle, String peerId) {

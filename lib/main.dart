@@ -63,6 +63,13 @@ String _peerLoginForDisplay(
   return separator > 0 ? identity.substring(0, separator) : identity;
 }
 
+String _formatTime(DateTime dt) {
+  final localTime = dt.toLocal();
+  final h = localTime.hour.toString().padLeft(2, '0');
+  final m = localTime.minute.toString().padLeft(2, '0');
+  return '$h:$m';
+}
+
 bool _needsLoginSetup(String? username) {
   final value = username?.trim() ?? '';
   if (value.isEmpty) return true;
@@ -711,6 +718,8 @@ class _HomeScreenState extends State<_AccountHome> {
   final Map<String, ChatMessage> _lastMessages = {};
   final Set<String> _loadedMessagePreviews = {};
   final Map<String, int> _previewVersions = {};
+  final _previewErrors = <String>{};
+  int _previewVersion = 0;
   Set<String> _hiddenChatIds = {};
   final Set<String> _deletedSearchResults = {};
   final _searchCtrl = TextEditingController();
@@ -718,7 +727,12 @@ class _HomeScreenState extends State<_AccountHome> {
   StreamSubscription<List<Peer>>? _peersSub;
   StreamSubscription<AppEvent>? _eventSub;
 
-  List<Peer> get _visiblePeers => _peersInFolder(_selectedFolder);
+  int _byActivity(String a, String b) {
+    final first = _lastMessages[a];
+    final second = _lastMessages[b];
+    if (first == null) return second == null ? 0 : 1;
+    return second == null ? -1 : second.timestamp.compareTo(first.timestamp);
+  }
 
   List<Peer> _peersInFolder(ChatFolder? folder) {
     final groupIds = _groups.map((group) => group.uid).toSet();
@@ -731,16 +745,8 @@ class _HomeScreenState extends State<_AccountHome> {
         )
         .toList();
     peers.sort((a, b) {
-      final aMessage = _lastMessages[a.key];
-      final bMessage = _lastMessages[b.key];
-      if (aMessage != null && bMessage != null) {
-        final byTime = bMessage.timestamp.compareTo(aMessage.timestamp);
-        if (byTime != 0) return byTime;
-      } else if (aMessage != null) {
-        return -1;
-      } else if (bMessage != null) {
-        return 1;
-      }
+      final byTime = _byActivity(a.key, b.key);
+      if (byTime != 0) return byTime;
       final byName = a.displayName.toLowerCase().compareTo(
         b.displayName.toLowerCase(),
       );
@@ -755,13 +761,22 @@ class _HomeScreenState extends State<_AccountHome> {
           _isChatVisible(group.uid) &&
           _matchesFolder(folder, group.uid, isGroup: true),
     );
-    if (!_searching) return groups.toList();
-
-    final query = _searchCtrl.text.trim().toLowerCase();
-    return groups.where((group) {
-      return group.name.toLowerCase().contains(query) ||
-          group.uid.toLowerCase().contains(query);
-    }).toList();
+    final query = _searching ? _searchCtrl.text.trim().toLowerCase() : '';
+    final visible = groups
+        .where(
+          (group) =>
+              query.isEmpty ||
+              group.name.toLowerCase().contains(query) ||
+              group.uid.toLowerCase().contains(query),
+        )
+        .toList();
+    visible.sort((a, b) {
+      final byTime = _byActivity(a.uid, b.uid);
+      if (byTime != 0) return byTime;
+      final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      return byName != 0 ? byName : a.uid.compareTo(b.uid);
+    });
+    return visible;
   }
 
   bool _isChatVisible(String chatId) => _searching
@@ -866,22 +881,31 @@ class _HomeScreenState extends State<_AccountHome> {
       }
       if (mounted && _sameAccount && event is MessageDeletedEvent) {
         widget.service.forgetMessagePreview(event.chatId);
-        _previewVersions.update(event.chatId, (v) => v + 1, ifAbsent: () => 1);
+        _previewVersions[event.chatId] = ++_previewVersion;
         setState(() => _lastMessages.remove(event.chatId));
-        unawaited(_loadMessagePreviews(refresh: true));
+        unawaited(_loadMessagePreviews(refresh: true, only: event.chatId));
         return;
       }
       if (!mounted || !_sameAccount || event is! MessageEvent) return;
-      _hiddenChatIds = widget.service.getHiddenChatIds();
-      _loadGroups();
       final message = event.message;
+      if (_hiddenChatIds.contains(message.chatId)) {
+        _hiddenChatIds = widget.service.getHiddenChatIds();
+      }
+      if (message.isGroupInvitation ||
+          (message.chatId.isNotEmpty &&
+              !_loadedMessagePreviews.contains(message.chatId))) {
+        _loadGroups();
+        unawaited(_loadMessagePreviews());
+      }
       if (message.chatId.isEmpty) {
-        // Older cores omit the chat ID, including for outgoing/group messages.
-        // Read each chat's history instead of guessing from the sender.
+        // When an older core omits the chat ID, refresh the batch instead
+        // of guessing the conversation from the sender.
         unawaited(_loadMessagePreviews(refresh: true));
       } else if (!_hiddenChatIds.contains(message.chatId)) {
         _deletedSearchResults.remove(message.chatId);
-        _rememberLastMessage(message.chatId, message);
+        setState(() {
+          _rememberLastMessage(message.chatId, message);
+        });
       }
     });
     _loadGroups();
@@ -889,42 +913,73 @@ class _HomeScreenState extends State<_AccountHome> {
   }
 
   void _loadGroups() {
+    if (!mounted || !_sameAccount) return;
     final groups = widget.service.getGroups();
     if (mounted && _sameAccount) setState(() => _groups = groups);
   }
 
   void _loadPeers() {
-    final peers = widget.service.getPeers();
+    final peers = widget.service.peers;
     if (mounted && _sameAccount) setState(() => _peers = peers);
     unawaited(_loadMessagePreviews());
   }
 
-  Future<void> _loadMessagePreviews({bool refresh = false}) async {
-    final peerIds = {
-      savedMessagesChatId,
-      ..._visiblePeers.map((peer) => peer.key),
-      if (refresh) ..._loadedMessagePreviews,
+  Future<void> _loadMessagePreviews({
+    bool refresh = false,
+    String? only,
+  }) async {
+    final groups = _groups.map((g) => g.uid).toSet();
+    final candidates = only == null
+        ? {
+            savedMessagesChatId,
+            ...groups,
+            for (final peer in _peers)
+              if (!groups.contains(peer.displayLogin)) peer.key,
+            if (refresh) ..._loadedMessagePreviews,
+            if (refresh) ..._previewErrors,
+          }
+        : {only};
+    final ids = <String>{
+      for (final id in candidates)
+        if (id.isNotEmpty &&
+            !_hiddenChatIds.contains(id) &&
+            (refresh || !_loadedMessagePreviews.contains(id)))
+          id,
     };
-    for (final peerId in peerIds) {
-      if (!_loadedMessagePreviews.add(peerId) && !refresh) continue;
-      final version = _previewVersions[peerId] ?? 0;
-      final previous = _lastMessages[peerId];
-      final List<ChatMessage> messages;
-      try {
-        messages = await widget.service.getMessagesPaginated(peerId, limit: 1);
-      } catch (_) {
-        _loadedMessagePreviews.remove(peerId);
-        continue;
-      }
-      if (!mounted || !_sameAccount) return;
-      if ((_previewVersions[peerId] ?? 0) != version) continue;
-      if (messages.isNotEmpty) {
-        _rememberLastMessage(peerId, messages.last);
-      } else if (identical(_lastMessages[peerId], previous)) {
-        widget.service.forgetMessagePreview(peerId);
-        setState(() => _lastMessages.remove(peerId));
-      }
+    if (ids.isEmpty) return;
+    _loadedMessagePreviews.addAll(ids);
+    final version = ++_previewVersion;
+    for (final id in ids) {
+      _previewVersions[id] = version;
     }
+    final Map<String, ChatMessage> previews;
+    try {
+      previews = await widget.service.getChatPreviews(ids);
+    } catch (_) {
+      if (!mounted || !_sameAccount) return;
+      setState(() {
+        for (final id in ids) {
+          if (_previewVersions[id] != version) continue;
+          _loadedMessagePreviews.remove(id);
+          _previewErrors.add(id);
+        }
+      });
+      return;
+    }
+    if (!mounted || !_sameAccount) return;
+    // A single rebuild and a single cache transaction for the whole page.
+    setState(() {
+      for (final id in ids) {
+        if (_previewVersions[id] != version) continue;
+        _previewErrors.remove(id);
+        final message = previews[id];
+        if (message != null) {
+          _rememberLastMessage(id, message);
+        } else if (_lastMessages.remove(id) != null) {
+          widget.service.forgetMessagePreview(id);
+        }
+      }
+    });
   }
 
   void _rememberLastMessage(String chatId, ChatMessage message) {
@@ -936,10 +991,12 @@ class _HomeScreenState extends State<_AccountHome> {
       return;
     }
     // Delayed delivery or a history read must not replace a newer live event.
-    if (previous != null && message.timestamp.isBefore(previous.timestamp)) {
+    if (previous != null && ChatMessage.compareHistory(message, previous) < 0) {
       return;
     }
-    setState(() => _lastMessages[chatId] = message);
+    _previewVersions[chatId] = ++_previewVersion;
+    _previewErrors.remove(chatId);
+    _lastMessages[chatId] = message;
     widget.service.rememberMessagePreview(chatId, message);
   }
 
@@ -1065,6 +1122,15 @@ class _HomeScreenState extends State<_AccountHome> {
         bottom: MuninnConnectionIndicator(service: widget.service),
         centerTitle: true,
         actions: [
+          if (_previewErrors.isNotEmpty)
+            IconButton(
+              tooltip: widget.service.appearanceSettings.text(
+                'Retry loading previews',
+                'Повторить загрузку превью',
+              ),
+              onPressed: () => _loadMessagePreviews(refresh: true),
+              icon: const Icon(Icons.sync_problem),
+            ),
           DownloadsButton(service: widget.service),
           IconButton(
             icon: const Icon(Icons.settings),
@@ -1181,85 +1247,77 @@ class _HomeScreenState extends State<_AccountHome> {
       );
     }
 
+    final groupStart = showSaved ? 1 : 0;
+    final peerStart = groupStart + (groups.isEmpty ? 0 : groups.length + 1);
+    final count = peerStart + (peers.isEmpty ? 0 : peers.length + 1);
+    // Keep formatting, author lookup, avatars and context menus lazy even
+    // when the first preview batch contains thousands of conversations.
     return RefreshIndicator(
       onRefresh: _refresh,
-      child: ListView(
+      child: ListView.builder(
         key: PageStorageKey('chat-list:${folder?.id ?? 'all'}'),
         padding: const EdgeInsets.only(bottom: 80),
+        itemCount: count,
+        itemBuilder: (_, index) {
+          if (index < groupStart) return _savedMessagesTile();
+          if (index < peerStart) {
+            if (index == groupStart) {
+              return _chatSection(
+                theme,
+                colorScheme,
+                groups.length,
+                groups: true,
+              );
+            }
+            return _groupTile(groups[index - groupStart - 1]);
+          }
+          if (index == peerStart) {
+            return _chatSection(
+              theme,
+              colorScheme,
+              peers.length,
+              groups: false,
+            );
+          }
+          return _peerTile(peers[index - peerStart - 1], theme);
+        },
+      ),
+    );
+  }
+
+  Widget _chatSection(
+    ThemeData theme,
+    ColorScheme colors,
+    int count, {
+    required bool groups,
+  }) {
+    final t = widget.service.appearanceSettings.text;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, groups ? 12 : 8, 16, 4),
+      child: Row(
         children: [
-          if (showSaved) _savedMessagesTile(),
-          if (groups.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-              child: Row(
-                children: [
-                  Icon(Icons.group, size: 18, color: colorScheme.primary),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Groups',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      color: colorScheme.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      '${groups.length}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: colorScheme.onPrimaryContainer,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+          Icon(
+            groups ? Icons.group : Icons.people,
+            size: 18,
+            color: colors.primary,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            groups ? t('Groups', 'Группы') : t('Peers', 'Пиры'),
+            style: theme.textTheme.titleSmall?.copyWith(color: colors.primary),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: colors.primaryContainer,
+              borderRadius: BorderRadius.circular(10),
             ),
-            ...groups.map(_groupTile),
-          ],
-          if (peers.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Row(
-                children: [
-                  Icon(Icons.people, size: 18, color: colorScheme.primary),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Peers',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      color: colorScheme.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      '${peers.length}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: colorScheme.onPrimaryContainer,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+            child: Text(
+              '$count',
+              style: TextStyle(fontSize: 12, color: colors.onPrimaryContainer),
             ),
-            ...peers.map((p) => _peerTile(p, theme)),
-          ],
+          ),
         ],
       ),
     );
@@ -1305,6 +1363,15 @@ class _HomeScreenState extends State<_AccountHome> {
   }
 
   Widget _groupTile(GroupChat g) {
+    final message = _lastMessages[g.uid];
+    final author = message == null
+        ? ''
+        : widget.service.isOwnMessage(message)
+        ? widget.service.appearanceSettings.text('You', 'Вы')
+        : _peerLoginForDisplay(
+            widget.service.peers,
+            message.authorKey.isNotEmpty ? message.authorKey : message.from,
+          );
     return _chatContextMenu(
       chatId: g.uid,
       name: g.name,
@@ -1318,7 +1385,32 @@ class _HomeScreenState extends State<_AccountHome> {
           g.name,
           style: const TextStyle(fontWeight: FontWeight.w500),
         ),
-        trailing: _chatTrailing(g.uid, status: const Icon(Icons.chevron_right)),
+        subtitle: Text(
+          message == null
+              ? widget.service.appearanceSettings.text(
+                  'No messages yet',
+                  'Сообщений пока нет',
+                )
+              : author.isEmpty
+              ? message.preview
+              : '$author: ${message.preview}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: _chatTrailing(
+          g.uid,
+          status: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (message != null)
+                Text(
+                  _formatTime(message.timestamp),
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              const Icon(Icons.chevron_right),
+            ],
+          ),
+        ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         onTap: () async {
           await Navigator.push(
@@ -1581,7 +1673,8 @@ class _HomeScreenState extends State<_AccountHome> {
       _deletedSearchResults.add(chatId);
       _lastMessages.remove(chatId);
       _loadedMessagePreviews.remove(chatId);
-      _previewVersions[chatId] = (_previewVersions[chatId] ?? 0) + 1;
+      _previewVersions[chatId] = ++_previewVersion;
+      _previewErrors.remove(chatId);
     });
     widget.service.forgetMessagePreview(chatId);
     ScaffoldMessenger.of(context).showSnackBar(
@@ -2398,13 +2491,6 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
       identity,
       preferredKey: widget.isGroup ? null : widget.peerId,
     );
-  }
-
-  String _formatTime(DateTime dt) {
-    final localTime = dt.toLocal();
-    final h = localTime.hour.toString().padLeft(2, '0');
-    final m = localTime.minute.toString().padLeft(2, '0');
-    return '$h:$m';
   }
 
   bool _isImageFile(String filename) {

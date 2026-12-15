@@ -604,7 +604,7 @@ class MessengerService {
 
   List<Peer> searchPeers(String query) {
     final value = query.trim();
-    final local = getPeers();
+    final local = peers;
     final link = PeerLink.tryParse(value);
     if (link != null) {
       for (final peer in local) {
@@ -622,6 +622,20 @@ class MessengerService {
               peer.displayName.toLowerCase().contains(needle),
         )
         .toList();
+  }
+
+  /// Results are applied by the owner after checking for newer events, chat
+  /// deletion or an account switch while SQLite was working.
+  Future<Map<String, ChatMessage>> getChatPreviews(
+    Iterable<String> chatIds,
+  ) async {
+    final ids = chatIds.toSet();
+    if (ids.isEmpty) return {};
+    final handle = _handle;
+    if (handle <= 0) throw const HistoryReadException();
+    final messages = await bridge.messengerGetChatPreviews(handle, ids);
+    if (handle != _handle) throw const HistoryReadException();
+    return messages;
   }
 
   Future<HistoryPage> getHistoryPage(
@@ -1155,7 +1169,7 @@ class MessengerService {
         !message.shouldReplace(previous)) {
       return;
     }
-    if (previous != null && message.timestamp.isBefore(previous.timestamp)) {
+    if (previous != null && ChatMessage.compareHistory(message, previous) < 0) {
       return;
     }
     _cache.previews[chatId] = message;

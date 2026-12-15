@@ -31,6 +31,28 @@ class HistoryPage {
     }
   }
 
+  static Map<String, ChatMessage> decodePreviews(
+    String response,
+    Set<String> requested,
+  ) {
+    try {
+      final data = jsonDecode(response) as Map<String, dynamic>;
+      if (data.containsKey('error')) throw const HistoryReadException();
+      final rows = data['previews'] as Map<String, dynamic>;
+      final messages = <String, ChatMessage>{};
+      for (final entry in rows.entries) {
+        final message = _message(entry.value);
+        if (!requested.contains(entry.key) || message.isHidden) {
+          throw const HistoryReadException();
+        }
+        messages[entry.key] = message;
+      }
+      return messages;
+    } catch (_) {
+      throw const HistoryReadException();
+    }
+  }
+
   /// Legacy non-cursor methods also distinguish a valid [] from a failed read.
   static List<ChatMessage> decodeList(String response) {
     try {

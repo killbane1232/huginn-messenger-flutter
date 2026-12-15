@@ -1517,7 +1517,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 'New messages will bring the chat back. This cannot be undone.\n\n'
                 'Downloaded files stay in Data and Storage. Unfinished downloads stop unless another chat uses them.',
             'Удалить «$name» и его историю на этом устройстве? При получении нового сообщения чат появится снова. Восстановить историю нельзя.\n\n'
-                'Скачанные файлы останутся в разделе «Данные и хранилище». Незавершённые загрузки остановятся, если файлы не используются в других чатах.',
+                'Скачанные файлы останутся в разделе «Данные и память». Незавершённые загрузки остановятся, если файлы не используются в других чатах.',
           ),
         ),
         actions: [
@@ -3320,7 +3320,7 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   late TextEditingController _uCtrl;
-  String _ttl = '1w';
+  late String _messageChunkTtl;
   bool _saving = false;
   _SettingsSection? _section;
   UpdateCheck? _updateCheck;
@@ -3333,7 +3333,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     final c = widget.service.config;
     _uCtrl = TextEditingController(text: c.username);
-    _ttl = c.chunkTtl;
+    _messageChunkTtl = c.chunkTtl;
     if (widget.openUpdates) {
       _section = _SettingsSection.updates;
     }
@@ -3547,7 +3547,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ? _uCtrl.text.trim()
           : current.username,
       muninnAddr: current.muninnAddr,
-      chunkTtl: _section == _SettingsSection.storage ? _ttl : current.chunkTtl,
+      chunkTtl: _section == _SettingsSection.storage
+          ? _messageChunkTtl
+          : current.chunkTtl,
       dbPath: current.dbPath,
       rnsConfig: current.rnsConfig,
     );
@@ -3841,17 +3843,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
               StorageSettingsPanel(service: widget.service),
               const SizedBox(height: 24),
               DropdownButtonFormField<String>(
-                initialValue: _ttl,
-                decoration: const InputDecoration(
-                  labelText: 'Chunk TTL',
-                  border: OutlineInputBorder(),
+                initialValue: _messageChunkTtl,
+                decoration: InputDecoration(
+                  labelText: _t(
+                    'Message chunk TTL',
+                    'Срок хранения частей сообщений',
+                  ),
+                  border: const OutlineInputBorder(),
+                  helperText: _t(
+                    'This setting only affects message delivery. File chunks have a separate retention period.',
+                    'Этот срок действует только для доставки сообщений. У чанков файлов отдельный срок хранения.',
+                  ),
+                  helperMaxLines: 5,
                 ),
-                items: const [
-                  DropdownMenuItem(value: '1d', child: Text('1 day')),
-                  DropdownMenuItem(value: '1w', child: Text('1 week')),
-                  DropdownMenuItem(value: '1m', child: Text('1 month')),
+                items: [
+                  DropdownMenuItem(
+                    value: '1d',
+                    child: Text(_t('1 day', '1 день')),
+                  ),
+                  DropdownMenuItem(
+                    value: '1w',
+                    child: Text(_t('1 week', '1 неделя')),
+                  ),
+                  DropdownMenuItem(
+                    value: '1m',
+                    child: Text(_t('1 month', '1 месяц')),
+                  ),
                 ],
-                onChanged: (v) => setState(() => _ttl = v!),
+                onChanged: (v) => setState(() => _messageChunkTtl = v!),
               ),
               const SizedBox(height: 24),
               FilledButton.icon(

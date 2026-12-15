@@ -63,6 +63,12 @@ void main() {
     'deletes only checked files after confirmation; cancel leaves them intact',
     (tester) async {
       await show(tester);
+      expect(
+        find.textContaining(
+          'chat history, original files and downloaded copies are kept',
+        ),
+        findsOneWidget,
+      );
       await tester.tap(find.byKey(const ValueKey('one')));
       await tester.pumpAndSettle();
       await requestDelete(tester);

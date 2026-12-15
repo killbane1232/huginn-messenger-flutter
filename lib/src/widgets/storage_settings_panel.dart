@@ -21,8 +21,8 @@ class StorageSettingsPanel extends StatelessWidget {
           title: Text(t('File chunks', 'Чанки файлов')),
           subtitle: Text(
             t(
-              'Choose sent or received files to clear their chunks.',
-              'Выберите отправленные или полученные файлы для очистки чанков.',
+              'New file chunks expire after 365 days, including in Saved Messages. You can clear them sooner.',
+              'Новые чанки файлов хранятся 365 дней, в том числе в «Избранном». Их можно удалить раньше.',
             ),
           ),
           trailing: const Icon(Icons.chevron_right),
@@ -270,8 +270,8 @@ class _FileStorageScreenState extends State<FileStorageScreen> {
                 padding: const EdgeInsets.all(16),
                 child: Text(
                   _t(
-                    'Only files you sent or received are listed. Chunks stored for other users are excluded.',
-                    'В списке только отправленные и полученные вами файлы. Чанки, хранимые для других пользователей, исключены.',
+                    'Only files you sent or received are listed. When chunks expire, your chat history, original files and downloaded copies are kept.',
+                    'Здесь только отправленные и полученные вами файлы. Когда срок хранения чанков истечёт, история чатов, оригиналы и скачанные копии сохранятся.',
                   ),
                 ),
               ),

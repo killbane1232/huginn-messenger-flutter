@@ -698,6 +698,7 @@ class MessengerService {
 
   /// Use an isolate for native file I/O, encryption and persistence. Allow
   /// at most one file operation per core, including manual retries.
+  /// [ttl] applies to the message chunks only. File retention is set by the core.
   Future<SendResult> sendAttachment(
     String to,
     String text,
@@ -754,7 +755,8 @@ class MessengerService {
     }
   }
 
-  /// Legacy synchronous API. Interactive clients should call sendAttachment.
+  /// Legacy synchronous API. Like [sendAttachment], [ttl] only affects the
+  /// message chunks. Interactive clients should call [sendAttachment].
   bool sendFile(
     String to,
     String text,

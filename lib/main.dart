@@ -2234,13 +2234,14 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
   String _t(String en, String ru) =>
       widget.service.appearanceSettings.text(en, ru);
 
-  void _notice(String text) {
+  void _notice(String text, {bool? showCloseIcon}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
+          showCloseIcon: showCloseIcon,
           margin: const EdgeInsets.fromLTRB(12, 0, 12, 72),
           content: Text(text, maxLines: 3, overflow: TextOverflow.ellipsis),
         ),
@@ -2568,6 +2569,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
 
   Future<void> _showMessageMenu(ChatMessage message, Offset position) async {
     final body = FormattedMessageText.parse(message.text).body;
+    final own = widget.service.isOwnMessage(message);
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
     final action = await showMenu<_MessageAction>(
       context: context,
@@ -2576,9 +2578,15 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         Offset.zero & overlay.size,
       ),
       items: [
-        if (widget.service.isOwnMessage(message) &&
-            !message.isHidden &&
-            message.msgId.isNotEmpty)
+        if (own && message.sendFailed)
+          PopupMenuItem(
+            enabled: false,
+            child: Text(
+              _failureLabel(message),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        if (own && !message.isHidden && message.msgId.isNotEmpty)
           PopupMenuItem(
             value: _MessageAction.edit,
             child: ListTile(
@@ -2596,7 +2604,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
               title: Text(_t('Copy text', 'Скопировать текст')),
             ),
           ),
-        if (message.sendFailed && widget.service.isOwnMessage(message)) ...[
+        if (message.sendFailed && own) ...[
           PopupMenuItem(
             value: _MessageAction.delete,
             child: ListTile(
@@ -2607,6 +2615,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
           ),
           PopupMenuItem(
             value: _MessageAction.retry,
+            enabled: _sending == null,
             child: ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.refresh),
@@ -2727,6 +2736,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
             'Could not queue the retry',
             'Не удалось повторно поставить сообщение в очередь',
           ),
+          showCloseIcon: true,
         );
       }
     } finally {
@@ -3390,32 +3400,86 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     );
   }
 
-  String? _deliveryLabel(ChatMessage message) {
-    if (message.deliveryUnconfirmed) {
-      return _t(
-        'The queue expired without confirmation. The recipient may already have this message.',
-        'Срок отправки истёк без подтверждения. Возможно, сообщение уже получено.',
+  String _failureLabel(ChatMessage message) => message.deliveryUnconfirmed
+      ? _t(
+          'The queue expired without confirmation. The recipient may already have this message.',
+          'Срок отправки истёк без подтверждения. Возможно, сообщение уже получено.',
+        )
+      : _t('Not sent', 'Не отправлено');
+
+  ({IconData icon, String label})? _deliveryStatus(ChatMessage message) {
+    if (message.sendFailed) {
+      return (
+        icon: message.deliveryUnconfirmed
+            ? Icons.help_outline_rounded
+            : Icons.error_outline_rounded,
+        label: _failureLabel(message),
       );
     }
-    if (message.sendFailed) return _t('Not sent', 'Не отправлено');
     return switch (message.delivery) {
-      MessageDelivery.queued => _t('Queued', 'В очереди'),
-      MessageDelivery.registered => _t(
-        'Registered in the directory',
-        'Зарегистрировано в каталоге',
+      MessageDelivery.queued => (
+        icon: Icons.schedule_rounded,
+        label: _t('Queued', 'В очереди'),
       ),
-      MessageDelivery.placed => _t('Copy stored', 'Копия размещена'),
+      MessageDelivery.registered => (
+        icon: Icons.done_rounded,
+        label: _t('Registered in the directory', 'Зарегистрировано в каталоге'),
+      ),
+      MessageDelivery.placed => (
+        icon: Icons.cloud_done_outlined,
+        label: _t('Copy stored', 'Копия размещена'),
+      ),
       MessageDelivery.expiredUnconfirmed || null => null,
     };
   }
 
-  Widget _messageBubble(
-    ChatMessage m,
-    bool own,
-    ThemeData theme,
-    ColorScheme colorScheme,
-  ) {
-    final delivery = own ? _deliveryLabel(m) : null;
+  Widget _messageTimestamp(ChatMessage message, bool own, ColorScheme colors) {
+    final status = own ? _deliveryStatus(message) : null;
+    final edited = message.editedAt == null ? null : _t('Edited', 'Изменено');
+    final foreground = own ? colors.onPrimary : colors.onSurfaceVariant;
+    final subtle = foreground.withValues(alpha: 0.7);
+    final time = Text(
+      _formatTime(message.timestamp),
+      style: TextStyle(fontSize: 10, color: own ? subtle : foreground),
+    );
+    if (status == null && edited == null) return time;
+
+    final row = Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: 4,
+      children: [
+        if (edited != null)
+          Icon(
+            Icons.edit_outlined,
+            size: 12,
+            color: subtle,
+            semanticLabel: edited,
+          ),
+        Flexible(
+          child: FittedBox(fit: BoxFit.scaleDown, child: time),
+        ),
+        if (status != null)
+          Icon(
+            status.icon,
+            size: 14,
+            color: message.sendFailed
+                ? foreground.withValues(alpha: 0.9)
+                : subtle,
+            semanticLabel: status.label,
+          ),
+      ],
+    );
+    // Failed bubbles handle taps and hover as a whole, including attachments.
+    if (own && message.sendFailed) return row;
+    return Tooltip(
+      message: [?edited, ?status?.label].join(' · '),
+      triggerMode: TooltipTriggerMode.tap,
+      excludeFromSemantics: true,
+      child: row,
+    );
+  }
+
+  Widget _messageBubble(ChatMessage m, bool own, ColorScheme colorScheme) {
     final formatted = FormattedMessageText.parse(
       m.isGroupInvitation ? '' : m.text,
     );
@@ -3632,15 +3696,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
                           ),
                         ),
                       const SizedBox(height: 4),
-                      Text(
-                        '${m.editedAt != null ? _t('edited · ', 'изменено · ') : ''}${_formatTime(m.timestamp)}',
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: own
-                              ? colorScheme.onPrimary.withValues(alpha: 0.7)
-                              : colorScheme.onSurfaceVariant,
-                        ),
-                      ),
+                      _messageTimestamp(m, own, colorScheme),
                     ],
                   ),
                 ),
@@ -3684,37 +3740,6 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
                 ),
               ),
             ),
-          if (delivery != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 3, right: 12, bottom: 2),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (m.sendFailed) ...[
-                    Icon(
-                      m.deliveryUnconfirmed
-                          ? Icons.help_outline
-                          : Icons.error_outline,
-                      size: 15,
-                      color: colorScheme.error,
-                    ),
-                    const SizedBox(width: 4),
-                  ],
-                  Flexible(
-                    child: Text(
-                      delivery,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: m.sendFailed
-                            ? colorScheme.error
-                            : colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
         ],
       ),
     );
@@ -3726,7 +3751,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     ThemeData theme,
     ColorScheme colorScheme,
   ) {
-    Widget child = _messageBubble(message, own, theme, colorScheme);
+    Widget child = _messageBubble(message, own, colorScheme);
     if (message.isGroupInvitation) return child;
     final platform = theme.platform;
     Widget accessible(Widget bubble) => MessageActionsFocus(
@@ -3745,17 +3770,13 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
             _showMessageMenu(message, details.globalPosition),
         child: IgnorePointer(child: child),
       );
-      if (!message.deliveryUnconfirmed) return accessible(failed);
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          accessible(failed),
-          TextButton.icon(
-            onPressed: _sending != null ? null : () => _retryMessage(message),
-            icon: const Icon(Icons.refresh),
-            label: Text(_t('Retry', 'Переотправить')),
-          ),
-        ],
+      return accessible(
+        Tooltip(
+          message: _failureLabel(message),
+          triggerMode: TooltipTriggerMode.manual,
+          excludeFromSemantics: true,
+          child: failed,
+        ),
       );
     }
 

@@ -1,5 +1,20 @@
 import 'message_markdown.dart';
 
+/// Local progress for an outgoing message. Placement is a storage receipt,
+/// never a read or delivery receipt from another person's device.
+enum MessageDelivery {
+  queued('queued'),
+  registered('registered'),
+  placed('placed'),
+  expiredUnconfirmed('expired_unconfirmed');
+
+  const MessageDelivery(this.code);
+  final String code;
+
+  static MessageDelivery? parse(Object? value) =>
+      values.where((status) => status.code == value).firstOrNull;
+}
+
 class ChatMessage {
   final int revision;
   final String revisionId;
@@ -16,12 +31,20 @@ class ChatMessage {
     return byTime != 0 ? byTime : a.msgId.compareTo(b.msgId);
   }
 
-  bool shouldReplace(ChatMessage other) =>
-      isNewerThan(other) ||
-      (revision == other.revision &&
-          revisionId == other.revisionId &&
-          other.sendFailed &&
-          !sendFailed);
+  bool shouldReplace(ChatMessage other) {
+    if (revision != other.revision || revisionId != other.revisionId) {
+      return isNewerThan(other);
+    }
+    // A retry starts a new queue attempt on the same message and revision.
+    // Order by the core's monotonic clock, never by the stage or event order.
+    if (deliveryUpdatedAt != other.deliveryUpdatedAt) {
+      return deliveryUpdatedAt > other.deliveryUpdatedAt;
+    }
+    if (delivery != other.delivery) {
+      return delivery != null && other.delivery == null;
+    }
+    return delivery == null && other.sendFailed && !sendFailed;
+  }
 
   final String from;
   final String chatId;
@@ -30,6 +53,11 @@ class ChatMessage {
   final String msgId;
   final List<FileMeta> files;
   final String sendError;
+  final MessageDelivery? delivery;
+  final int deliveryUpdatedAt;
+  bool get deliveryUnconfirmed =>
+      delivery == MessageDelivery.expiredUnconfirmed ||
+      sendError == 'delivery_unconfirmed';
   final InlineKeyboardMarkup? replyMarkup;
   final Map<String, dynamic>? callbackQuery;
   final String replyToMessageId;
@@ -37,7 +65,7 @@ class ChatMessage {
 
   bool get isHidden => hidden || callbackQuery != null;
 
-  bool get sendFailed => sendError.isNotEmpty;
+  bool get sendFailed => sendError.isNotEmpty || deliveryUnconfirmed;
 
   // The core exposes invitations as either the payload or its display text.
   bool get isGroupInvitation =>
@@ -56,6 +84,8 @@ class ChatMessage {
     this.msgId = '',
     this.files = const [],
     this.sendError = '',
+    this.delivery,
+    this.deliveryUpdatedAt = 0,
     this.replyMarkup,
     this.callbackQuery,
     this.replyToMessageId = '',
@@ -83,6 +113,8 @@ class ChatMessage {
       msgId: json['msg_id'] as String? ?? '',
       files: filesList,
       sendError: json['send_error'] as String? ?? '',
+      delivery: MessageDelivery.parse(json['delivery_status']),
+      deliveryUpdatedAt: json['delivery_updated_at'] as int? ?? 0,
       replyMarkup: json['reply_markup'] is Map<String, dynamic>
           ? InlineKeyboardMarkup.fromJson(
               json['reply_markup'] as Map<String, dynamic>,
@@ -112,7 +144,9 @@ class ChatMessage {
     if (replyToMessageId.isNotEmpty)
       'reply_parameters': {'message_id': replyToMessageId},
     if (hidden) 'hidden': true,
-    if (sendFailed) 'send_error': sendError,
+    if (sendError.isNotEmpty) 'send_error': sendError,
+    'delivery_status': ?delivery?.code,
+    if (deliveryUpdatedAt != 0) 'delivery_updated_at': deliveryUpdatedAt,
     if (files.isNotEmpty) 'files': files.map((file) => file.toJson()).toList(),
   };
 

@@ -1900,6 +1900,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
   final _scrollCtrl = ScrollController(keepScrollOffset: false);
   List<ChatMessage> _msgs = [];
   final _pendingMessageEdits = <String, ChatMessage>{};
+  final _retrying = <String>{};
   final _pendingReads = <String, ChatMessage>{};
   bool _loading = true;
   bool _loadingMore = false;
@@ -2272,20 +2273,20 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
             ),
           ),
         if (message.sendFailed && widget.service.isOwnMessage(message)) ...[
-          const PopupMenuItem(
+          PopupMenuItem(
             value: _MessageAction.delete,
             child: ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.delete_outline),
-              title: Text('Удалить'),
+              leading: const Icon(Icons.delete_outline),
+              title: Text(_t('Delete', 'Удалить')),
             ),
           ),
-          const PopupMenuItem(
+          PopupMenuItem(
             value: _MessageAction.retry,
             child: ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.refresh),
-              title: Text('Переотправить'),
+              leading: const Icon(Icons.refresh),
+              title: Text(_t('Retry', 'Переотправить')),
             ),
           ),
         ] else ...[
@@ -2345,34 +2346,58 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
           _removeMessage(message.msgId);
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Не удалось удалить сообщение')),
+            SnackBar(
+              content: Text(
+                _t('Could not delete message', 'Не удалось удалить сообщение'),
+              ),
+            ),
           );
         }
       case _MessageAction.retry:
-        ChatMessage? updated;
-        if (message.files.isEmpty) {
-          updated = widget.service.retryMessage(message.msgId);
-        } else {
-          final transfer = AttachmentTransfer(
-            message.files.first,
-            message.text,
-            retryId: message.msgId,
-          );
-          if (!await _sendBatch(widget.peerId, AttachmentBatch([transfer]))) {
-            return;
-          }
-          if (!mounted) return;
-          if (transfer.queued) updated = transfer.result?.message;
-        }
-        if (updated != null) {
-          _appendMessage(updated);
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Не удалось переотправить сообщение')),
-          );
-        }
+        await _retryMessage(message);
       case null:
         break;
+    }
+  }
+
+  Future<void> _retryMessage(ChatMessage message) async {
+    final id = message.msgId;
+    // The menu may still be open when a late confirmation or edit arrives.
+    final latest = _msgs.where((row) => row.msgId == id).firstOrNull;
+    if (id.isEmpty ||
+        !identical(message, latest) ||
+        !message.sendFailed ||
+        !_retrying.add(id)) {
+      return;
+    }
+    try {
+      ChatMessage? updated;
+      if (message.files.isEmpty) {
+        updated = widget.service.retryMessage(id);
+      } else {
+        final transfer = AttachmentTransfer(
+          message.files.first,
+          message.text,
+          retryId: id,
+        );
+        if (!await _sendBatch(widget.peerId, AttachmentBatch([transfer]))) {
+          return;
+        }
+        if (!mounted || widget.service.account.value != _account) return;
+        if (transfer.queued) updated = transfer.result?.message;
+      }
+      if (updated != null && updated.msgId == id) {
+        _appendMessage(updated);
+      } else if (_msgs.any((row) => identical(row, message))) {
+        _notice(
+          _t(
+            'Could not queue the retry',
+            'Не удалось повторно поставить сообщение в очередь',
+          ),
+        );
+      }
+    } finally {
+      _retrying.remove(id);
     }
   }
 
@@ -2618,16 +2643,24 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
       return;
     }
     if (edited) {
-      if (_loading || _loadingMore) {
+      if (_loading || _loadingMore || message.delivery != null) {
         final pending = _pendingMessageEdits[message.msgId];
         if (pending == null || message.shouldReplace(pending)) {
           _pendingMessageEdits[message.msgId] = message;
+          // Keep the most recent out-of-order status events bounded when
+          // many old outgoing messages expire together.
+          if (_pendingMessageEdits.length > 2 * _pageSize) {
+            _pendingMessageEdits.remove(_pendingMessageEdits.keys.first);
+          }
         }
       }
       return;
     }
+    final pending = _pendingMessageEdits.remove(message.msgId);
     setState(() {
-      _msgs.add(message);
+      _msgs.add(
+        pending != null && pending.shouldReplace(message) ? pending : message,
+      );
       _msgs.sort(ChatMessage.compareHistory);
     });
     _scrollToBottom();
@@ -2638,6 +2671,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     setState(() {
       _deletedMessageIds.add(msgId);
       _pendingReads.remove(msgId);
+      _pendingMessageEdits.remove(msgId);
       _msgs.removeWhere((message) => message.msgId == msgId);
       if (_replyingTo?.msgId == msgId) _draft.reply = null;
     });
@@ -2691,7 +2725,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         byId[message.msgId] = candidate;
       }
     }
-    _pendingMessageEdits.clear();
+    _pendingMessageEdits.removeWhere((id, _) => byId.containsKey(id));
     _msgs = [...legacy, ...byId.values]..sort(ChatMessage.compareHistory);
   }
 
@@ -2905,12 +2939,32 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     );
   }
 
+  String? _deliveryLabel(ChatMessage message) {
+    if (message.deliveryUnconfirmed) {
+      return _t(
+        'The queue expired without confirmation. The recipient may already have this message.',
+        'Срок отправки истёк без подтверждения. Возможно, сообщение уже получено.',
+      );
+    }
+    if (message.sendFailed) return _t('Not sent', 'Не отправлено');
+    return switch (message.delivery) {
+      MessageDelivery.queued => _t('Queued', 'В очереди'),
+      MessageDelivery.registered => _t(
+        'Registered in the directory',
+        'Зарегистрировано в каталоге',
+      ),
+      MessageDelivery.placed => _t('Copy stored', 'Копия размещена'),
+      MessageDelivery.expiredUnconfirmed || null => null,
+    };
+  }
+
   Widget _messageBubble(
     ChatMessage m,
     bool own,
     ThemeData theme,
     ColorScheme colorScheme,
   ) {
+    final delivery = own ? _deliveryLabel(m) : null;
     final formatted = FormattedMessageText.parse(m.text);
     final borderRadius = BorderRadius.only(
       topLeft: const Radius.circular(18),
@@ -3155,17 +3209,33 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
                 ),
               ),
             ),
-          if (m.sendFailed)
+          if (delivery != null)
             Padding(
               padding: const EdgeInsets.only(top: 3, right: 12, bottom: 2),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.error_outline, size: 14, color: colorScheme.error),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Не отправлено',
-                    style: TextStyle(fontSize: 12, color: colorScheme.error),
+                  if (m.sendFailed) ...[
+                    Icon(
+                      m.deliveryUnconfirmed
+                          ? Icons.help_outline
+                          : Icons.error_outline,
+                      size: 15,
+                      color: colorScheme.error,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  Flexible(
+                    child: Text(
+                      delivery,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: m.sendFailed
+                            ? colorScheme.error
+                            : colorScheme.onSurfaceVariant,
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -3186,7 +3256,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     final platform = theme.platform;
 
     if (message.sendFailed && own) {
-      return GestureDetector(
+      final failed = GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapUp: (details) => _showMessageMenu(message, details.globalPosition),
         onSecondaryTapUp: (details) =>
@@ -3194,6 +3264,18 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         onLongPressStart: (details) =>
             _showMessageMenu(message, details.globalPosition),
         child: IgnorePointer(child: child),
+      );
+      if (!message.deliveryUnconfirmed) return failed;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          failed,
+          TextButton.icon(
+            onPressed: _sending != null ? null : () => _retryMessage(message),
+            icon: const Icon(Icons.refresh),
+            label: Text(_t('Retry', 'Переотправить')),
+          ),
+        ],
       );
     }
 

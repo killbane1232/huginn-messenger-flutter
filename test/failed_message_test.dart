@@ -60,6 +60,10 @@ class _Messenger extends MessengerService {
       text: previous.text,
       timestamp: previous.timestamp,
       msgId: previous.msgId,
+      delivery: previous.deliveryUnconfirmed ? MessageDelivery.queued : null,
+      deliveryUpdatedAt: previous.deliveryUnconfirmed
+          ? previous.deliveryUpdatedAt + 1
+          : 0,
       files: previous.files,
     );
     messages[index] = sent;
@@ -97,7 +101,10 @@ ChatMessage _failedMessage({
 
 void main() {
   late _Messenger service;
-  setUp(() => service = _Messenger());
+  setUp(() {
+    service = _Messenger();
+    service.appearanceSettings.language = 'ru';
+  });
   tearDown(() => service.dispose());
 
   Future<void> showChat(WidgetTester tester, TargetPlatform platform) async {
@@ -109,6 +116,129 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  ChatMessage progress(
+    MessageDelivery delivery,
+    int update, {
+    int revision = 0,
+    String id = 'sent',
+    String from = 'me',
+  }) => ChatMessage(
+    chatId: 'alice',
+    from: from,
+    msgId: id,
+    text: 'Outgoing',
+    timestamp: DateTime.utc(2026),
+    revision: revision,
+    delivery: delivery,
+    deliveryUpdatedAt: update,
+    sendError: delivery == MessageDelivery.expiredUnconfirmed
+        ? 'delivery_unconfirmed'
+        : '',
+  );
+
+  test('delivery clock orders retries within one message revision only', () {
+    final expired = progress(MessageDelivery.expiredUnconfirmed, 30);
+    final queued = progress(MessageDelivery.queued, 31);
+    final edited = progress(MessageDelivery.queued, 1, revision: 1);
+    expect(expired.shouldReplace(queued), isFalse);
+    expect(queued.shouldReplace(expired), isTrue);
+    expect(edited.shouldReplace(queued), isTrue);
+    expect(expired.shouldReplace(edited), isFalse);
+    expect(ChatMessage.fromJson(expired.toJson()).toJson(), expired.toJson());
+    expect(
+      ChatMessage.fromJson({'delivery_status': 'future-state'}).delivery,
+      isNull,
+    );
+    expect(
+      ChatMessage.fromJson({
+        'send_error': 'delivery_unconfirmed',
+      }).deliveryUnconfirmed,
+      isTrue,
+    );
+    service.rememberMessagePreview('alice', queued);
+    service.rememberMessagePreview('alice', expired);
+    expect(service.messagePreviews['alice']!.delivery, MessageDelivery.queued);
+  });
+
+  for (final russian in [false, true]) {
+    testWidgets(
+      'outgoing delivery updates and manual retry share one bubble, ru=$russian',
+      (tester) async {
+        service.appearanceSettings.language = russian ? 'ru' : 'en';
+        final sent = progress(MessageDelivery.queued, 10);
+        final registered = progress(MessageDelivery.registered, 20);
+        final expired = progress(MessageDelivery.expiredUnconfirmed, 30);
+        final stored = progress(MessageDelivery.placed, 40);
+        service.messages.add(sent);
+        await showChat(tester, TargetPlatform.android);
+        final queued = find.text(russian ? 'В очереди' : 'Queued');
+        final unconfirmed = find.textContaining(
+          russian
+              ? 'Возможно, сообщение уже получено'
+              : 'recipient may already have this message',
+        );
+        expect(queued, findsOneWidget);
+        service.updates.add(MessageEvent(registered, edited: true));
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            russian
+                ? 'Зарегистрировано в каталоге'
+                : 'Registered in the directory',
+          ),
+          findsOneWidget,
+        );
+        service.messages[0] = expired;
+        service.updates.add(MessageEvent(expired, edited: true));
+        await tester.pumpAndSettle();
+        expect(unconfirmed, findsOneWidget);
+        expect(find.text('Не отправлено'), findsNothing);
+        expect(find.text('Not sent'), findsNothing);
+        await tester.tap(find.text(russian ? 'Переотправить' : 'Retry'));
+        await tester.pumpAndSettle();
+        expect(service.retried, ['sent']);
+        expect(unconfirmed, findsNothing);
+        expect(queued, findsOneWidget);
+        for (final stale in [registered, expired]) {
+          service.updates.add(MessageEvent(stale, edited: true));
+        }
+        await tester.pumpAndSettle();
+        expect(unconfirmed, findsNothing);
+        expect(queued, findsOneWidget);
+        service.updates.add(MessageEvent(stored, edited: true));
+        await tester.pumpAndSettle();
+        expect(
+          find.text(russian ? 'Копия размещена' : 'Copy stored'),
+          findsOneWidget,
+        );
+        expect(find.text('Outgoing'), findsOneWidget);
+      },
+    );
+  }
+
+  testWidgets('an early placement update wins over its delayed enqueue event', (
+    tester,
+  ) async {
+    await showChat(tester, TargetPlatform.android);
+    service.updates.add(
+      MessageEvent(progress(MessageDelivery.placed, 2), edited: true),
+    );
+    service.updates.add(MessageEvent(progress(MessageDelivery.queued, 1)));
+    await tester.pumpAndSettle();
+    expect(find.text('Копия размещена'), findsOneWidget);
+    expect(find.text('В очереди'), findsNothing);
+    expect(find.text('Outgoing'), findsOneWidget);
+  });
+
+  testWidgets('received messages never display local delivery progress', (
+    tester,
+  ) async {
+    service.messages.add(progress(MessageDelivery.placed, 40, from: 'alice'));
+    await showChat(tester, TargetPlatform.android);
+    expect(find.text('Outgoing'), findsOneWidget);
+    expect(find.text('Копия размещена'), findsNothing);
+  });
 
   test('stored failure preserves status and attachments in JSON', () {
     final original = _failedMessage(file: true);

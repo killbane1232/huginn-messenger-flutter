@@ -4,26 +4,41 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/src/services/app_update_monitor.dart';
 import 'package:huginn_messenger/src/services/app_update_service.dart';
+import 'package:huginn_messenger/src/services/frontend_database.dart';
 import 'package:huginn_messenger/src/widgets/app_update_coordinator.dart';
 import 'package:huginn_messenger/src/widgets/app_updates_section.dart';
+
+class _Reminders extends FrontendDatabase {
+  final values = <String, String>{};
+
+  @override
+  Future<String?> readCacheEntry(String scope, String key) async => values[key];
+
+  @override
+  Future<void> writeCache(String scope, Map<String, String> data) async =>
+      values.addAll(data);
+}
+
+UpdateCheck _available(String version, {bool withChecksum = true}) =>
+    UpdateCheck(
+      currentVersion: '1.0.0',
+      release: AppRelease(
+        version: version,
+        asset: UpdateAsset(
+          name: 'update.apk',
+          url: Uri.parse('https://github.com/update'),
+          size: 1048576,
+          digest: withChecksum ? 'sha256:${"a" * 64}' : null,
+        ),
+      ),
+    );
 
 class _Updates extends AppUpdateService {
   _Updates() : super(platform: UpdatePlatform.android);
   int checks = 0;
   Object? failure;
   Completer<UpdateCheck>? pending;
-  UpdateCheck result = UpdateCheck(
-    currentVersion: '1.0.0',
-    release: AppRelease(
-      version: '1.2.0',
-      asset: UpdateAsset(
-        name: 'update.apk',
-        url: Uri.parse('https://github.com/update'),
-        size: 1048576,
-        digest: null,
-      ),
-    ),
-  );
+  UpdateCheck result = _available('1.2.0');
 
   @override
   Future<String> currentVersion() async => '1.0.0';
@@ -136,28 +151,104 @@ void main() {
     expect(updates.checks, 2);
   });
 
-  testUpdates('startup and reopening show both alerts; focus changes do not', (
-    tester,
-  ) async {
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await show(tester);
-    expect(updates.checks, 1);
-    expect(notifications, hasLength(1));
-    expect(find.text('Update available'), findsOneWidget);
-    await tester.tap(find.text('Later'));
-    await tester.pumpAndSettle();
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
-    expect(updates.checks, 1);
-    expect(find.byType(AlertDialog), findsNothing);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
-    expect(updates.checks, 2);
-    expect(notifications, hasLength(2));
-    expect(find.byType(AlertDialog), findsOneWidget);
-  });
+  testUpdates(
+    'Later silences this version across three reopens and a restart',
+    (tester) async {
+      final database = _Reminders();
+      var now = DateTime.utc(2026, 12, 1);
+      AppUpdateMonitor createMonitor() => AppUpdateMonitor(
+        service: updates,
+        database: database,
+        now: () => now,
+      );
+      monitor.dispose();
+      monitor = createMonitor();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await show(tester);
+      expect(updates.checks, 1);
+      expect(notifications, hasLength(1));
+      expect(find.text('Update available'), findsOneWidget);
+      await tester.tap(find.text('Later'));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(updates.checks, 1);
+      expect(find.byType(AlertDialog), findsNothing);
+      for (var i = 0; i < 3; i++) {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(notifications, hasLength(1));
+      }
+      expect(updates.checks, 4);
+      await tester.pumpWidget(const SizedBox());
+      monitor.dispose();
+      monitor = createMonitor();
+      await show(tester);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(notifications, hasLength(1));
+
+      updates.result = _available('1.3.0');
+      await monitor.check();
+      await tester.pumpAndSettle();
+      expect(notifications, hasLength(2));
+      expect(find.textContaining('Huginn 1.3.0'), findsOneWidget);
+      await tester.tap(find.text('Later'));
+      await tester.pumpAndSettle();
+      now = now.add(const Duration(hours: 23));
+      await monitor.check();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      now = now.add(const Duration(hours: 1));
+      await monitor.check();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(notifications, hasLength(3));
+    },
+  );
+
+  testUpdates(
+    'Later also suppresses a queued notification but allows manual settings',
+    (tester) async {
+      await show(tester, notificationsReady: false);
+      await tester.tap(find.text('Later'));
+      await tester.pumpAndSettle();
+      await show(tester);
+      expect(notifications, isEmpty);
+      monitor.requestOpenSettings();
+      await tester.pumpAndSettle();
+      expect(find.text('Update settings'), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(opens, 1);
+    },
+  );
+
+  testUpdates(
+    'a release without a suitable package and checksum never prompts',
+    (tester) async {
+      updates.result = _available('1.2.0', withChecksum: false);
+      await show(tester);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(notifications, isEmpty);
+      updates.result = const UpdateCheck(
+        currentVersion: '1.0.0',
+        release: AppRelease(version: '1.2.0'),
+      );
+      await monitor.check();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(notifications, isEmpty);
+      updates.result = _available('1.2.0');
+      await monitor.check();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(notifications, hasLength(1));
+    },
+  );
 
   testUpdates('background checks notify immediately and defer the popup', (
     tester,
@@ -266,10 +357,7 @@ void main() {
       expect(updates.checks, 2);
       expect(notifications, isEmpty);
       expect(find.byType(AlertDialog), findsNothing);
-      updates.result = const UpdateCheck(
-        currentVersion: '1.2.0',
-        release: AppRelease(version: '1.3.0'),
-      );
+      updates.result = _available('1.3.0');
       notificationFailure = true;
       await tester.pump(const Duration(days: 1));
       await tester.pumpAndSettle();

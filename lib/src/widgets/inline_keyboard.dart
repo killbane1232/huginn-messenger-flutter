@@ -1,24 +1,51 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/chat_message.dart';
 
-class InlineKeyboard extends StatelessWidget {
+class InlineKeyboard extends StatefulWidget {
   final InlineKeyboardMarkup markup;
   final bool enabled;
-  final void Function(int row, int column) onPressed;
+  final bool Function(int row, int column) onPressed;
+  final String sentLabel;
 
   const InlineKeyboard({
     super.key,
     required this.markup,
     required this.onPressed,
+    required this.sentLabel,
     this.enabled = true,
   });
+
+  @override
+  State<InlineKeyboard> createState() => _InlineKeyboardState();
+}
+
+class _InlineKeyboardState extends State<InlineKeyboard> {
+  (int, int)? _sent;
+  Timer? _timer;
+
+  void _press(int row, int column) {
+    if (_sent != null) return;
+    if (!widget.onPressed(row, column)) return;
+    setState(() => _sent = (row, column));
+    _timer = Timer(
+      const Duration(milliseconds: 500),
+      () => setState(() => _sent = null),
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
-      for (var row = 0; row < markup.inlineKeyboard.length; row++)
+      for (var row = 0; row < widget.markup.inlineKeyboard.length; row++)
         Padding(
           padding: const EdgeInsets.only(top: 3),
           child: Row(
@@ -27,7 +54,7 @@ class InlineKeyboard extends StatelessWidget {
             children: [
               for (
                 var column = 0;
-                column < markup.inlineKeyboard[row].length;
+                column < widget.markup.inlineKeyboard[row].length;
                 column++
               )
                 Expanded(
@@ -42,17 +69,25 @@ class InlineKeyboard extends StatelessWidget {
                       ),
                     ),
                     onPressed:
-                        enabled &&
-                            markup
+                        widget.enabled &&
+                            _sent == null &&
+                            widget
+                                .markup
                                 .inlineKeyboard[row][column]
                                 .callbackData
                                 .isNotEmpty
-                        ? () => onPressed(row, column)
+                        ? () => _press(row, column)
                         : null,
-                    child: Text(
-                      markup.inlineKeyboard[row][column].text,
-                      textAlign: TextAlign.center,
-                    ),
+                    child: _sent == (row, column)
+                        ? Icon(
+                            Icons.check,
+                            semanticLabel: widget.sentLabel,
+                            size: 20,
+                          )
+                        : Text(
+                            widget.markup.inlineKeyboard[row][column].text,
+                            textAlign: TextAlign.center,
+                          ),
                   ),
                 ),
             ],

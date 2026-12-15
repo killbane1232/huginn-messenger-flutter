@@ -24,12 +24,20 @@ class MessageInline {
     this.url,
   });
 
-  String plainText({bool hideSpoilers = false}) {
-    if (hideSpoilers && kind == MessageInlineKind.spoiler) return '[Спойлер]';
+  String plainText({
+    bool hideSpoilers = false,
+    String spoilerLabel = '[Спойлер]',
+  }) {
+    if (hideSpoilers && kind == MessageInlineKind.spoiler) return spoilerLabel;
     return children.isEmpty
         ? text
         : children
-              .map((child) => child.plainText(hideSpoilers: hideSpoilers))
+              .map(
+                (child) => child.plainText(
+                  hideSpoilers: hideSpoilers,
+                  spoilerLabel: spoilerLabel,
+                ),
+              )
               .join();
   }
 }
@@ -54,10 +62,18 @@ class MessageBlock {
            ? const []
            : MessageMarkdown.parseInline(text);
 
-  String plainText({bool hideSpoilers = false}) => kind == MessageBlockKind.code
+  String plainText({
+    bool hideSpoilers = false,
+    String spoilerLabel = '[Спойлер]',
+  }) => kind == MessageBlockKind.code
       ? text
       : inlines
-            .map((span) => span.plainText(hideSpoilers: hideSpoilers))
+            .map(
+              (span) => span.plainText(
+                hideSpoilers: hideSpoilers,
+                spoilerLabel: spoilerLabel,
+              ),
+            )
             .join();
 }
 
@@ -152,8 +168,16 @@ class MessageMarkdown {
     return MessageMarkdown._(blocks);
   }
 
-  String plainText({bool hideSpoilers = false}) => blocks
-      .map((block) => block.plainText(hideSpoilers: hideSpoilers))
+  String plainText({
+    bool hideSpoilers = false,
+    String spoilerLabel = '[Спойлер]',
+  }) => blocks
+      .map(
+        (block) => block.plainText(
+          hideSpoilers: hideSpoilers,
+          spoilerLabel: spoilerLabel,
+        ),
+      )
       .join('\n');
 
   static const _delimiters = {

@@ -33,6 +33,9 @@ class UpdateAsset {
   final Uri url;
   final int size;
   final String? digest;
+
+  bool get hasChecksum =>
+      RegExp(r'^sha256:[a-fA-F0-9]{64}$').hasMatch(digest ?? '');
 }
 
 class AppRelease {
@@ -49,6 +52,9 @@ class UpdateCheck {
   bool get hasUpdate =>
       release != null &&
       _version(release!.version).compareTo(_version(currentVersion)) > 0;
+
+  // The release parser already checks the platform, URL, state and size.
+  bool get canInstall => hasUpdate && release!.asset?.hasChecksum == true;
 }
 
 // Build metadata does not indicate an upgrade (SemVer precedence).
@@ -209,9 +215,7 @@ class AppUpdateService {
         'Installation is not supported on this platform.',
       );
     }
-    final digest = asset.digest;
-    if (digest == null ||
-        !RegExp(r'^sha256:[a-fA-F0-9]{64}$').hasMatch(digest)) {
+    if (!asset.hasChecksum) {
       throw const UpdateException(
         'This package has no SHA-256 checksum. Please wait for a new release.',
       );
@@ -223,7 +227,7 @@ class AppUpdateService {
     // Recheck on retry too: the file may have changed since the last attempt.
     final actualDigest = await sha256.bind(file.openRead()).first;
     if (await file.length() != asset.size ||
-        actualDigest.toString() != digest.substring(7).toLowerCase()) {
+        actualDigest.toString() != asset.digest!.substring(7).toLowerCase()) {
       await file.delete();
       _downloadedFile = null;
       _downloadedAsset = null;

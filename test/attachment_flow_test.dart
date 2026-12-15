@@ -122,7 +122,7 @@ void main() {
   Future<void> forward(WidgetTester tester) async {
     await tester.longPress(find.text('Send files'));
     await tester.pumpAndSettle();
-    expect(find.text('Редактировать'), findsNothing);
+    expect(find.text('Edit'), findsNothing);
     await tester.tap(find.text('Forward'));
     await tester.pumpAndSettle();
   }

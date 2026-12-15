@@ -4,10 +4,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/src/models/chat_message.dart';
 import 'package:huginn_messenger/src/models/group_chat.dart';
 import 'package:huginn_messenger/src/models/peer.dart';
+import 'package:huginn_messenger/src/services/frontend_database.dart';
 import 'package:huginn_messenger/src/services/message_notification_dispatcher.dart';
 import 'package:huginn_messenger/src/services/messenger_service.dart';
 
+class _Preferences extends FrontendDatabase {
+  final values = <String, String>{};
+
+  @override
+  Future<Map<String, String>> readCache(String scope) async => Map.of(values);
+  @override
+  Future<void> writeCache(String scope, Map<String, String> data) async =>
+      values.addAll(data);
+}
+
 class InboxService extends MessengerService {
+  InboxService() : super(frontendDatabase: _Preferences());
   final pending = <ChatMessage>[];
   final acknowledged = <String>[];
   final notified = <String>{};
@@ -17,6 +29,7 @@ class InboxService extends MessengerService {
   int pages = 0;
   bool failAck = false;
   List<Peer> localPeers = [];
+  List<GroupChat> groups = [];
   @override
   bool get isReady => true;
   @override
@@ -30,7 +43,7 @@ class InboxService extends MessengerService {
   @override
   List<Peer> get peers => localPeers;
   @override
-  List<GroupChat> getGroups() => [];
+  List<GroupChat> getGroups() => groups;
   @override
   List<ChatMessage> pendingNotifications() {
     pages++;
@@ -64,16 +77,163 @@ class InboxService extends MessengerService {
   void rememberMessagePreview(String chatId, ChatMessage message) {}
 }
 
-ChatMessage message(String id, {String chatId = 'alice:key'}) =>
-    ChatMessage.fromJson({
-      'msg_id': id,
-      'from': 'alice',
-      'chat_id': chatId,
-      'text': 'hello',
-      'timestamp': DateTime.now().toUtc().toIso8601String(),
-    });
+ChatMessage message(
+  String id, {
+  String chatId = 'alice:key',
+  String text = 'hello',
+}) => ChatMessage.fromJson({
+  'msg_id': id,
+  'from': 'alice',
+  'chat_id': chatId,
+  'text': text,
+  'timestamp': DateTime.now().toUtc().toIso8601String(),
+});
 
 void main() {
+  test(
+    'spoilers, quoted text and attachment names stay out of system previews',
+    () async {
+      final service = InboxService();
+      addTearDown(service.dispose);
+      await service.notificationPreferences.load();
+      final body = message('body', text: 'Read **this** ||hidden||');
+      final reply = message(
+        'reply',
+        text: '> ↩ Alice\n> ||quoted||\n\nAnswer ||secret||',
+      );
+      service.pending.addAll([
+        body,
+        reply,
+        ChatMessage(
+          from: 'alice',
+          chatId: 'alice:key',
+          msgId: 'file',
+          text: '',
+          files: [FileMeta(fileId: 'file', filename: 'private.txt')],
+          timestamp: DateTime.now(),
+        ),
+        message('invite', text: 'You were invited to group chat: Team'),
+      ]);
+      final shown = <String>[];
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => true,
+              present:
+                  ({required chatId, required peerName, required text}) async =>
+                      shown.add(text),
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(shown, [
+        'Read this [Spoiler]',
+        'Answer [Spoiler]',
+        '[File]',
+        'Group invitation · Team',
+      ]);
+      expect(
+        shown.join(),
+        isNot(matches(RegExp(r'hidden|quoted|secret|private|\|\||↩'))),
+      );
+      await service.notificationPreferences.setShowPreviews(false);
+      service.appearanceSettings.language = 'ru';
+      service.pending.addAll([
+        message('private', text: 'entire body'),
+        message(
+          'another-invite',
+          text: 'You were invited to group chat: Another team',
+        ),
+      ]);
+      dispatcher.wake();
+      await Future<void>.delayed(Duration.zero);
+      expect(shown.skip(4), ['Новое сообщение', 'Новое сообщение']);
+      expect(service.pending, isEmpty);
+    },
+  );
+
+  test(
+    'the same contact in two groups and a DM has three distinct titles',
+    () async {
+      final service = InboxService()
+        ..groups = [
+          GroupChat(uid: 'one', name: 'Family'),
+          GroupChat(uid: 'two', name: 'Work'),
+        ]
+        ..localPeers = [
+          Peer(login: 'alice', signatureKey: 'key', customName: 'Ali'),
+        ]
+        ..pending.addAll([
+          message('1', chatId: 'one'),
+          message('2', chatId: 'two'),
+          message('3'),
+        ]);
+      addTearDown(service.dispose);
+      final shown = <String, String>{};
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => true,
+              present:
+                  ({required chatId, required peerName, required text}) async {
+                    shown[chatId] = peerName;
+                  },
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(shown, {
+        'one': 'Family · Ali',
+        'two': 'Work · Ali',
+        'alice:key': 'Ali',
+      });
+    },
+  );
+
+  test(
+    'a permission refresh gates wakeups and replays only unacknowledged IDs',
+    () async {
+      final service = InboxService()..pending.add(message('1'));
+      addTearDown(service.dispose);
+      var enabled = false;
+      var count = 0;
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => enabled,
+              present:
+                  ({required chatId, required peerName, required text}) async {
+                    count++;
+                  },
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.acknowledged, isEmpty);
+      enabled = true;
+      dispatcher.ready();
+      await Future<void>.delayed(Duration.zero);
+      expect(service.acknowledged, ['1']);
+      dispatcher.pauseForPermissionCheck();
+      service.pending.add(message('2'));
+      dispatcher.wake();
+      await Future<void>.delayed(Duration.zero);
+      enabled = false;
+      dispatcher.ready();
+      await Future<void>.delayed(Duration.zero);
+      expect(count, 1);
+      expect(service.pending.single.msgId, '2');
+      enabled = true;
+      dispatcher.ready();
+      await Future<void>.delayed(Duration.zero);
+      expect(count, 2);
+      expect(service.acknowledged, ['1', '2']);
+    },
+  );
+
   test(
     'private and group alerts use the signed author even when my login matches',
     () async {

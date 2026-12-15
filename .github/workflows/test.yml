@@ -72,6 +72,8 @@ jobs:
       - name: Connect over local RNS and reopen the same identity
         run: |
           go -C build/muninn-source build -mod=readonly -o "$RUNNER_TEMP/muninn-rns" .
+          go -C src/huginn-messenger build -mod=readonly -o "$RUNNER_TEMP/huginn-rns" .
+          HUGINN_RNS_CORE="$RUNNER_TEMP/huginn-rns" \
           HUGINN_RNS_MUNINN="$RUNNER_TEMP/muninn-rns" \
           HUGINN_LIBRARY_PATH="$PWD/macos/Frameworks/huginn_messenger.framework/huginn_messenger" \
             flutter test test/rns_native_test.dart --plain-name 'Go RNS FFI connects'

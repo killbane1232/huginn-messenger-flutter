@@ -203,6 +203,7 @@ int messengerCreate(
     // The Android process can outlive its Flutter engine. Reclaim only this
     // database's previous native core when the Dart handle was lost.
     'replace_existing': true,
+    'auto_accept_group_invites': false,
     'username': username,
     'muninn': AppConfig.normalizeMuninnAddr(muninnAddr),
     // The setup screen selects one directory, including after a server change.
@@ -382,6 +383,31 @@ String messengerCreateGroup(int handle, String name) {
   return r;
 }
 
+final _getGroupInvitations = _lib.lookupFunction<_StrFnNative, _StrFnDart>(
+  'messenger_get_group_invitations',
+);
+final _respondGroupInvitation = _lib
+    .lookupFunction<
+      Pointer<Utf8> Function(Long, Pointer<Utf8>, Int),
+      Pointer<Utf8> Function(int, Pointer<Utf8>, int)
+    >('messenger_respond_group_invitation');
+
+String messengerGetGroupInvitations(int handle) =>
+    _readAndFree(_getGroupInvitations(handle));
+
+String messengerRespondGroupInvitation(
+  int handle,
+  String messageId,
+  bool accept,
+) {
+  final id = messageId.toNativeUtf8();
+  try {
+    return _readAndFree(_respondGroupInvitation(handle, id, accept ? 1 : 0));
+  } finally {
+    malloc.free(id);
+  }
+}
+
 String messengerGetGroups(int handle) => _readAndFree(_getGroups(handle));
 
 String messengerInviteToGroup(int handle, String groupUid, String userId) {
@@ -398,10 +424,22 @@ String messengerGenerateReloginSignature(int handle) =>
 
 String messengerApplyReloginSignature(int handle, String signature) {
   final s = signature.toNativeUtf8();
-  final r = _readAndFree(_applyRelogin(handle, s));
-  calloc.free(s);
-  return r;
+  try {
+    return _readAndFree(_applyRelogin(handle, s));
+  } finally {
+    calloc.free(s);
+  }
 }
+
+/// The remote peer may take minutes to return a signed account snapshot.
+/// Only a success flag crosses back to the UI, never the native error text.
+Future<bool> messengerApplyReloginSignatureAsync(
+  int handle,
+  String signature,
+) => Isolate.run(() {
+  final result = jsonDecode(messengerApplyReloginSignature(handle, signature));
+  return result is Map && result['status'] == 'ok';
+});
 
 String messengerSetDownloadsDir(int handle, String dir) {
   final d = dir.toNativeUtf8();

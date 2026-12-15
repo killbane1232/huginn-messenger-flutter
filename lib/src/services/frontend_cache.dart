@@ -86,6 +86,11 @@ class FrontendCache {
     deletedMessages.addAll(list('deleted_messages').cast<String>());
     notifiedMessages.addAll(list('notified_messages').cast<String>());
     _scope = scope;
+    for (final entry in previews.entries) {
+      if (entry.value.groupInvitation?.status == 'legacy') {
+        savePreview(entry.key);
+      }
+    }
     if (values.containsKey('previews') && values['previews'] != '{}') {
       // Split the legacy map once. The replacement and all new rows commit
       // together, so a failed migration leaves the old map readable.

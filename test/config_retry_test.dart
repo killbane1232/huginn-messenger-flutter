@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/huginn_messenger.dart';
 import 'package:huginn_messenger/main.dart';
+import 'package:huginn_messenger/src/services/account_login.dart';
 import 'package:huginn_messenger/src/services/frontend_database.dart';
 
 import 'support/offline_rns.dart';
@@ -56,6 +57,20 @@ class _Native extends MessengerService {
   _Native({required super.frontendDatabase});
   bool failRestart = false;
   int starts = 0;
+  final transferStarted = Completer<void>();
+  final importCommitted = Completer<bool>();
+  int imports = 0;
+
+  @override
+  Future<bool> requestAccountTransfer(int handle, String signature) {
+    if (signature == 'malformed') {
+      return super.requestAccountTransfer(handle, signature);
+    }
+    imports++;
+    transferStarted.complete();
+    return importCommitted.future;
+  }
+
   @override
   Future<bool> init({
     String? username,
@@ -83,7 +98,135 @@ class _Native extends MessengerService {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'setup survives restart independently of a legacy login, scoped to the account',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('login-status-');
+      addTearDown(() => dir.delete(recursive: true));
+      final db = FrontendDatabase(path: '${dir.path}/frontend.sqlite');
+      const uuid = '550e8400-e29b-41d4-a716-446655440000';
+      final initial = AccountSetup(db);
+      await initial.open('first', uuid);
+      expect(initial.needsLogin(uuid), isTrue);
+      await initial.open('first', uuid, imported: true);
+      final reopened = AccountSetup(db);
+      await reopened.open('first', uuid);
+      expect(reopened.needsLogin(uuid), isFalse);
+      await reopened.open('second', uuid);
+      expect(reopened.needsLogin(uuid), isTrue);
+      await reopened.open('legacy', 'Alice');
+      expect(reopened.needsLogin('Alice'), isFalse);
+    },
+  );
+
+  test(
+    'native rejection keeps the handle, delayed import is exclusive and recovers after a failed restart',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('account-transfer-');
+      final fixture = await OfflineRns.create(dir);
+      final service = _Native(
+        frontendDatabase: FrontendDatabase(path: '${dir.path}/frontend.sqlite'),
+      );
+      addTearDown(() async {
+        await service.stopCore();
+        service.dispose();
+        await service.flushFrontendCache();
+        await dir.delete(recursive: true);
+      });
+      expect(await fixture.start(service, '${dir.path}/core.db'), isTrue);
+      expect(service.needsLoginSetup, isTrue);
+      final handle = service.runtimeGeneration;
+      final original = service.account.value;
+      expect(
+        await service.applyReloginSignature('malformed'),
+        AccountTransferResult.failed,
+      );
+      expect(service.runtimeGeneration, handle);
+      expect(service.account.value, same(original));
+      expect(
+        await service.setUsername('550e8400-e29b-41d4-a716-446655440000'),
+        isFalse,
+      );
+      expect(await service.setUsername('  '), isFalse);
+      expect(service.starts, 1);
+      final pending = service.applyReloginSignature('delayed');
+      await service.transferStarted.future;
+      expect(service.isReady, isFalse);
+      expect(
+        await service.applyReloginSignature('again'),
+        AccountTransferResult.failed,
+      );
+      expect(await service.recoverRnsConnection(), isFalse);
+      service.failRestart = true;
+      service.importCommitted.complete(true);
+      expect(await pending, AccountTransferResult.reconnect);
+      expect(service.isReady, isFalse);
+      expect(await service.recoverRnsConnection(), isTrue);
+      expect(service.imports, 1);
+      expect(service.runtimeGeneration, isNot(handle));
+      expect(service.needsLoginSetup, isFalse);
+    },
+    skip: Platform.environment['HUGINN_NATIVE_TESTS'] != '1',
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test(
+    'disposing while waiting for a peer does not resurrect the account',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('account-dispose-');
+      final fixture = await OfflineRns.create(dir);
+      final service = _Native(
+        frontendDatabase: FrontendDatabase(path: '${dir.path}/frontend.sqlite'),
+      );
+      addTearDown(() async {
+        await service.flushFrontendCache();
+        await dir.delete(recursive: true);
+      });
+      expect(await fixture.start(service, '${dir.path}/core.db'), isTrue);
+      final pending = service.applyReloginSignature('delayed');
+      await service.transferStarted.future;
+      service.dispose();
+      service.importCommitted.complete(true);
+      expect(await pending, AccountTransferResult.failed);
+      expect(service.starts, 1);
+      expect(service.isReady, isFalse);
+    },
+    skip: Platform.environment['HUGINN_NATIVE_TESTS'] != '1',
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
   for (final ru in [false, true]) {
+    testWidgets(
+      'first login validates the same trimmed names as profile, ru=$ru',
+      (tester) async {
+        final service = _StoppedAfterSave();
+        service.appearanceSettings.language = ru ? 'ru' : 'en';
+        addTearDown(service.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FirstLoginScreen(service: service, onComplete: () {}),
+          ),
+        );
+        final input = find.byType(TextField);
+        for (final name in ['  ', '550E8400-E29B-41D4-A716-446655440000']) {
+          await tester.enterText(input, name);
+          await tester.tap(find.text(ru ? 'Продолжить' : 'Continue'));
+          await tester.pumpAndSettle();
+          expect(service.config.username, 'alice');
+          expect(
+            find.text(
+              name.trim().isEmpty
+                  ? (ru ? 'Введите логин' : 'Enter a login')
+                  : (ru
+                        ? 'Логин не может быть UUID'
+                        : 'Login cannot be a UUID'),
+            ),
+            findsOneWidget,
+          );
+        }
+        expect(find.text(ru ? 'Ввести ключ' : 'Apply key'), findsOneWidget);
+      },
+    );
     final retry = ru ? 'Подключиться и повторить' : 'Reconnect and retry';
     testWidgets(
       'first login keeps input and reconnects after a failed restart, ru=$ru',

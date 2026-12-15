@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../models/chat_message.dart';
 import '../models/peer.dart';
 
 import 'messenger_service.dart';
@@ -48,6 +49,26 @@ class MessageNotificationDispatcher {
     _activeChatChanged();
   }
 
+  void pauseForPermissionCheck() {
+    _ready = false;
+  }
+
+  String _preview(ChatMessage message) {
+    final t = service.appearanceSettings.text;
+    if (!service.notificationPreferences.showPreviews) {
+      return t('New message', 'Новое сообщение');
+    }
+    // Keep file names out of notifications, including replies with attachments.
+    final preview = FormattedMessageText.makePreview(
+      message.isGroupInvitation ? message.invitationLabel(t) : message.text,
+      spoilerLabel: t('[Spoiler]', '[Спойлер]'),
+    );
+    if (preview.isNotEmpty) return preview;
+    return message.files.isEmpty
+        ? t('New message', 'Новое сообщение')
+        : t('[File]', '[Файл]');
+  }
+
   void _activeChatChanged() {
     final chatId = service.activeChat.chatId;
     if (chatId != null) _chatsToDismiss.add(chatId);
@@ -78,10 +99,11 @@ class MessageNotificationDispatcher {
     _running = true;
     final generation = service.runtimeGeneration;
     try {
-      while (_pending && !_disposed) {
+      while (_pending && _ready && !_disposed) {
         _pending = false;
         await _dismissOpenedChats();
-        if (!service.isReady ||
+        if (!_ready ||
+            !service.isReady ||
             service.runtimeGeneration != generation ||
             _disposed) {
           return;
@@ -89,7 +111,9 @@ class MessageNotificationDispatcher {
         final messages = service.pendingNotifications();
         var retained = 0;
         for (final message in messages) {
-          if (service.runtimeGeneration != generation || _disposed) return;
+          if (!_ready || service.runtimeGeneration != generation || _disposed) {
+            return;
+          }
           if (message.isHidden) {
             service.acknowledgeNotification(message.msgId);
             continue;
@@ -112,28 +136,30 @@ class MessageNotificationDispatcher {
               retained++;
               continue;
             }
-            var name = message.from.split(':').first;
-            for (final group in service.getGroups()) {
-              if (group.uid == chatId) name = group.name;
-            }
+            final group = service
+                .getGroups()
+                .where((g) => g.uid == chatId)
+                .firstOrNull;
             final peer = Peer.findByIdentity(
               service.peers,
               message.authorKey.isEmpty ? message.from : message.authorKey,
               preferredKey: chatId,
             );
-            if (peer != null) name = peer.displayName;
-            final text = message.text.isNotEmpty
-                ? message.text
-                : message.files.isNotEmpty
-                ? '[File]'
-                : '';
+            final author = peer?.displayName ?? message.from.split(':').first;
+            final title = group == null ? author : '${group.name} · $author';
             service.markMessageUnread(message);
             service.rememberMessagePreview(chatId, message);
-            if (text.isNotEmpty) {
+            if (message.text.isNotEmpty ||
+                message.files.isNotEmpty ||
+                message.isGroupInvitation) {
               // A new background alert replaces the old one. A failed cleanup
               // from an earlier visit must not later remove this new alert.
               _chatsToDismiss.remove(chatId);
-              await _present(chatId: chatId, peerName: name, text: text);
+              await _present(
+                chatId: chatId,
+                peerName: title,
+                text: _preview(message),
+              );
               // Opening a chat can race a platform notification already in flight.
               // Clear it before presenting the next (possibly background) message.
               await _dismissOpenedChats();

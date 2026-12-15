@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter/services.dart';
 import 'macos_notification_service.dart';
@@ -27,11 +28,23 @@ class NotificationService {
   static LinuxFlutterLocalNotificationsPlugin? _linuxPlugin;
   static bool _initialized = false;
   static Future<String?>? _initialization;
-  static bool _notificationsEnabled = true;
+  static bool _notificationsEnabled = false;
   static String _activeNotificationIcon = _notificationIcon;
 
+  static bool supportsMessages(TargetPlatform platform) =>
+      platform == TargetPlatform.android ||
+      platform == TargetPlatform.macOS ||
+      platform == TargetPlatform.linux;
+
   static bool get notificationsEnabled =>
-      _macOSNotifications?.notificationsEnabled ?? _notificationsEnabled;
+      _initialized &&
+      supportsMessages(defaultTargetPlatform) &&
+      (_macOSNotifications?.notificationsEnabled ?? _notificationsEnabled);
+
+  static bool get needsPermission =>
+      _initialized &&
+      (Platform.isAndroid || Platform.isMacOS) &&
+      !notificationsEnabled;
 
   static Future<String?> init({
     required void Function(String chatId) onNotificationTap,
@@ -46,6 +59,8 @@ class NotificationService {
     if (_initialized) {
       if (Platform.isAndroid && requestPermission) {
         await _refreshAndroidPermission();
+      } else if (Platform.isMacOS) {
+        await _macOSNotifications!.refreshPermissions();
       }
       return null;
     }
@@ -86,7 +101,7 @@ class NotificationService {
         );
       } else if (Platform.isLinux) {
         _linuxPlugin = LinuxFlutterLocalNotificationsPlugin();
-        await _linuxPlugin!.initialize(
+        final ready = await _linuxPlugin!.initialize(
           settings: const LinuxInitializationSettings(
             defaultActionName: 'Open Huginn',
           ),
@@ -95,6 +110,8 @@ class NotificationService {
             if (payload != null && payload.isNotEmpty) routeTap(payload);
           },
         );
+        if (ready != true) throw StateError('Linux notifications unavailable');
+        _notificationsEnabled = true;
       }
     } catch (_) {
       _initialized = false;
@@ -202,14 +219,19 @@ class NotificationService {
     required String peerName,
     required String text,
   }) async {
+    if (!notificationsEnabled) throw StateError('Notifications unavailable');
     if (Platform.isAndroid) {
       await _showAndroid(chatId, peerName, text);
     } else if (Platform.isMacOS) {
-      await _macOSNotifications?.showMessage(
+      final shown = await _macOSNotifications!.showMessage(
         chatId: chatId,
         peerName: peerName,
         text: text,
       );
+      if (!shown) {
+        // A revocation racing dispatch must leave the message in the inbox.
+        throw StateError('Notification permission revoked');
+      }
     } else if (Platform.isLinux) {
       if (_linuxPlugin == null) {
         throw StateError('Linux notifications are not initialized');
@@ -220,6 +242,8 @@ class NotificationService {
         body: text,
         payload: chatId,
       );
+    } else {
+      throw UnsupportedError('Notifications unavailable on this platform');
     }
   }
 

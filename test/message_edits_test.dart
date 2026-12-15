@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/huginn_messenger.dart';
 import 'package:huginn_messenger/main.dart';
@@ -131,17 +132,17 @@ void main() {
       await tester.enterText(composer, 'composer draft');
       await tester.longPress(find.text('version 0'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Редактировать'));
+      await tester.tap(find.text('Edit'));
       await tester.pumpAndSettle();
-      final input = find.widgetWithText(TextField, 'Текст сообщения');
+      final input = find.widgetWithText(TextField, 'Message text');
       await tester.enterText(input, 'edited');
       service.conflict = true;
-      await tester.tap(find.text('Сохранить'));
+      await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
       expect(find.text('Версия уже изменилась'), findsOneWidget);
       expect(tester.widget<TextField>(input).controller!.text, 'edited');
       service.conflict = false;
-      await tester.tap(find.text('Сохранить'));
+      await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
       expect(find.text('edited'), findsOneWidget);
       expect(service.edits.last, ('m', 0, 'edited'));
@@ -152,6 +153,75 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  for (final (source, label) in [
+    ('> ↩ Alice\n> Original quote\n\nAnswer', 'Original quote'),
+    ('> ↪ Forwarded from Alice\n\nAnswer', 'Forwarded from Alice'),
+  ]) {
+    testWidgets('editing keeps the original prefix for $label', (tester) async {
+      final service = EditService()..ready.complete([version(0, text: source)]);
+      addTearDown(service.dispose);
+      await open(tester, service);
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('Answer'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit'));
+      await tester.pumpAndSettle();
+      final input = find.widgetWithText(TextField, 'Message text');
+      expect(tester.widget<TextField>(input).controller!.text, 'Answer');
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(label),
+        ),
+        findsOneWidget,
+      );
+      await tester.enterText(input, 'Changed');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(service.edits.single.$3, source.replaceFirst('Answer', 'Changed'));
+    });
+  }
+
+  for (final ru in [false, true]) {
+    testWidgets('keyboard menu and action labels match locale ru=$ru', (
+      t,
+    ) async {
+      final service = EditService()..ready.complete([version(0)]);
+      service.appearanceSettings.language = ru ? 'ru' : 'en';
+      addTearDown(service.dispose);
+      await open(t, service);
+      await t.pumpAndSettle();
+      expect(
+        find.byTooltip(ru ? 'Отправить сообщение' : 'Send message'),
+        findsOneWidget,
+      );
+      Focus.of(t.element(find.text('version 0'))).requestFocus();
+      await t.pumpAndSettle();
+      await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.f10);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await t.pumpAndSettle();
+      expect(find.text(ru ? 'Редактировать' : 'Edit'), findsOneWidget);
+      expect(find.text(ru ? 'Ответить' : 'Reply'), findsOneWidget);
+      final forward = find.text(ru ? 'Переслать' : 'Forward');
+      expect(forward, findsOneWidget);
+      final menuNode = Focus.of(t.element(forward));
+      bool selected() =>
+          menuNode.hasFocus ||
+          menuNode.ancestors.any(
+            (node) => node.hasPrimaryFocus && node is! FocusScopeNode,
+          );
+      for (var i = 0; i < 8 && !selected(); i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pumpAndSettle();
+      }
+      expect(selected(), isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(find.text(ru ? 'Переслать в' : 'Forward to'), findsOneWidget);
+    });
+  }
+
   testWidgets('incoming messages have no edit action', (tester) async {
     final service = EditService()..ready.complete([version(0, from: 'peer')]);
     addTearDown(service.dispose);
@@ -159,6 +229,6 @@ void main() {
     await tester.pumpAndSettle();
     await tester.longPress(find.text('version 0'));
     await tester.pumpAndSettle();
-    expect(find.text('Редактировать'), findsNothing);
+    expect(find.text('Edit'), findsNothing);
   });
 }

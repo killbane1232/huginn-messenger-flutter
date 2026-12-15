@@ -17,13 +17,14 @@ void main() {
       final calls = <MethodCall>[];
       final chats = <String>[];
       var updateTaps = 0;
+      var permitted = true;
       messenger.setMockMethodCallHandler(channel, (call) async {
         calls.add(call);
         switch (call.method) {
           case 'initialize':
             return true;
           case 'checkPermissions':
-            return {'isEnabled': true};
+            return {'isEnabled': permitted};
           case 'getNotificationAppLaunchDetails':
             return {
               'notificationLaunchedApp': true,
@@ -91,6 +92,27 @@ void main() {
         2,
         reason: 'Cold-launch payload is consumed only once',
       );
+      permitted = false;
+      await expectLater(
+        NotificationService.showMessageNotification(
+          chatId: 'alice:key',
+          peerName: 'Alice',
+          text: 'Blocked',
+        ),
+        throwsStateError,
+      );
+      expect(calls.where((call) => call.method == 'show'), hasLength(1));
+      for (final granted in [true, false, true]) {
+        permitted = granted;
+        await NotificationService.init(
+          onNotificationTap: chats.add,
+          onUpdateTap: () => updateTaps++,
+        );
+        expect(NotificationService.notificationsEnabled, granted);
+        expect(NotificationService.needsPermission, !granted);
+      }
+      expect(calls.where((c) => c.method == 'initialize'), hasLength(1));
+      expect(updateTaps, 2);
     },
     skip: !Platform.isMacOS,
   );

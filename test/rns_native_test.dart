@@ -13,6 +13,8 @@ import 'package:huginn_messenger/src/services/rns_settings_store.dart';
 import 'package:huginn_messenger/src/services/rns_connector.dart';
 import 'package:huginn_messenger/src/services/rns_node_directory.dart';
 
+import 'support/account_source.dart';
+
 // These tests exercise delivery/lifecycle, not production proof-of-work costs.
 const _testStamps = '''[stamps]
  destination_cost = 8
@@ -181,6 +183,16 @@ ${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n  
       await waitConnected(service);
       expect(service.currentUserId, id);
       expect(await service.createGroup('After background resume'), isNotNull);
+      final core = Platform.environment['HUGINN_RNS_CORE'];
+      if (core != null) {
+        await checkInvitations(
+          service,
+          directory,
+          store.configPath,
+          destination,
+          core,
+        );
+      }
       await service.stopCore();
       // Simulate an engine discarded without Dart dispose: Go retains its core,
       // but the new frontend has no handle with which to stop it.
@@ -205,6 +217,15 @@ ${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n  
       await waitConnected(service);
       await bridge.messengerDestroyAsync(orphan);
       expect(await service.createGroup('After engine recreation'), isNotNull);
+      if (Platform.isMacOS &&
+          Platform.environment['HUGINN_LIBRARY_PATH'] != null) {
+        await checkAccountTransfer(
+          service,
+          directory,
+          store.configPath,
+          destination,
+        );
+      }
     },
     skip: Platform.environment['HUGINN_RNS_MUNINN'] == null,
     timeout: const Timeout(Duration(minutes: 4)),
@@ -267,4 +288,108 @@ Future<void> waitConnected(MessengerService service) async {
             event.state == MuninnConnectionState.connected,
       )
       .timeout(const Duration(seconds: 90));
+}
+
+// The second client must be a separate process because native RNS owns
+// process-wide state. Exercise the same FFI calls as the invitation dialog.
+Future<void> checkInvitations(
+  MessengerService service,
+  Directory root,
+  String config,
+  String address,
+  String executable,
+) async {
+  final dir = await Directory('${root.path}/sender').create();
+  final source = await File(config).copy('${dir.path}/config');
+  final sender = await Process.start(executable, [
+    '--stdio',
+    '--rns-config',
+    source.path,
+    '--username',
+    'inviter',
+    '--muninn',
+    address,
+    '--db',
+    '${dir.path}/sender.db',
+  ], workingDirectory: dir.path);
+  final errors = sender.stderr.drain<void>();
+  final output = StreamIterator(
+    sender.stdout.transform(utf8.decoder).transform(const LineSplitter()),
+  );
+  Future<Map<String, dynamic>> run(
+    String op, [
+    Map<String, dynamic> args = const {},
+  ]) async {
+    sender.stdin.writeln(jsonEncode({'id': op, 'op': op, ...args}));
+    await sender.stdin.flush();
+    while (await output.moveNext().timeout(const Duration(seconds: 60))) {
+      if (!output.current.startsWith('{')) continue;
+      final data = jsonDecode(output.current) as Map<String, dynamic>;
+      if (data['id'] != op) continue;
+      expect(data['error'], isNull);
+      return data['result'] as Map<String, dynamic>;
+    }
+    throw StateError('Sender exited during $op');
+  }
+
+  try {
+    final until = DateTime.now().add(const Duration(seconds: 60));
+    while ((await run('info'))['connected'] != true) {
+      if (DateTime.now().isAfter(until)) fail('Sender did not connect');
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    for (final name in ['Accept me', 'Decline me']) {
+      final group = await run('group-create', {'text': name});
+      expect(group.containsKey('sign_private'), isFalse);
+      final result = await run('group-invite', {
+        'group': group['uid'],
+        'to': service.currentPeerKey,
+      });
+      expect(result['status'], 'ok');
+    }
+    final deadline = DateTime.now().add(const Duration(seconds: 90));
+    while (service.getGroupInvitations().length < 2 &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
+    expect(service.getGroupInvitations(), hasLength(2));
+    expect(await service.recoverRnsConnection(), isTrue);
+    await waitConnected(service);
+    final pending = service.getGroupInvitations();
+    expect(pending, hasLength(2));
+    for (final msg in pending) {
+      final invitation = msg.groupInvitation!;
+      final accept = invitation.name == 'Accept me';
+      expect(invitation.status, 'pending');
+      expect(service.getGroups().any((g) => g.uid == invitation.uid), isFalse);
+      final updated = service.respondGroupInvitation(msg.msgId, accept: accept);
+      expect(updated.groupInvitation!.status, accept ? 'accepted' : 'declined');
+      expect(service.getGroups().any((g) => g.uid == invitation.uid), accept);
+      final history = await service.getMessages(msg.chatId);
+      expect(
+        history
+            .singleWhere((m) => m.msgId == msg.msgId)
+            .groupInvitation!
+            .status,
+        updated.groupInvitation!.status,
+      );
+    }
+    expect(service.getGroupInvitations(), isEmpty);
+    expect(service.getGroups().map((g) => g.name), contains('Accept me'));
+    expect(
+      service.getGroups().map((g) => g.name),
+      isNot(contains('Decline me')),
+    );
+  } finally {
+    await sender.stdin.close();
+    await sender.exitCode.timeout(
+      const Duration(seconds: 10),
+      onTimeout: () {
+        sender.kill(ProcessSignal.sigkill);
+        return -1;
+      },
+    );
+    await output.cancel();
+    await errors;
+  }
 }

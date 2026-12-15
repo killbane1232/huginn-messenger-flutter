@@ -261,7 +261,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Удалить'), findsOneWidget);
         expect(find.text('Переотправить'), findsOneWidget);
-        expect(find.text('Reply'), findsNothing);
+        expect(find.text('Ответить'), findsNothing);
         await tester.tap(find.text('Удалить'));
         await tester.pumpAndSettle();
         expect(service.deleted, ['failed-id']);
@@ -269,7 +269,7 @@ void main() {
         service.updates.add(MessageEvent(failed));
         await tester.pumpAndSettle();
         expect(find.text('Unsent message'), findsNothing);
-        expect(find.text('No messages yet'), findsOneWidget);
+        expect(find.text('Сообщений пока нет'), findsOneWidget);
       },
     );
   }
@@ -315,7 +315,7 @@ void main() {
     tester,
   ) async {
     await showChat(tester, TargetPlatform.android);
-    final input = find.widgetWithText(TextField, 'Type a message...');
+    final input = find.widgetWithText(TextField, 'Введите сообщение…');
     await tester.enterText(input, 'Keep my text');
     await tester.tap(find.widgetWithIcon(FilledButton, Icons.send));
     await tester.pumpAndSettle();

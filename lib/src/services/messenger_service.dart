@@ -19,6 +19,7 @@ import '../models/send_result.dart';
 import '../ffi/messenger_bridge.dart' as bridge;
 import 'event_poller.dart';
 import 'active_chat.dart';
+import 'account_login.dart';
 import 'chat_draft.dart';
 import 'frontend_cache.dart';
 import 'chat_folder_library.dart';
@@ -27,6 +28,7 @@ import 'sticker_library.dart';
 import 'rns_multicast.dart';
 import 'rns_settings_store.dart';
 import 'message_input_settings.dart';
+import 'notification_preferences.dart';
 import 'appearance_settings.dart';
 
 const _uuid = Uuid();
@@ -70,6 +72,9 @@ class MessengerService {
   late final MessageInputSettings messageInputSettings = MessageInputSettings(
     frontendDatabase,
   );
+  late final notificationPreferences = NotificationPreferences(
+    frontendDatabase,
+  );
   final StickerLibrary? _providedStickers;
   late final StickerLibrary stickers =
       _providedStickers ?? StickerLibrary(store: frontendDatabase);
@@ -79,6 +84,10 @@ class MessengerService {
       _providedChatFolders ??
       ChatFolderLibrary(store: DatabaseChatFolderStore(frontendDatabase));
   int _handle = 0;
+  bool _disposed = false;
+  bool _transferringAccount = false;
+  late final _accountSetup = AccountSetup(frontendDatabase);
+  bool get needsLoginSetup => _accountSetup.needsLogin(currentUsername);
   Future<SendResult>? _activeAttachment;
   bool _useAutoInterface = false;
   RnsSettingsStore? _rnsStore;
@@ -244,10 +253,46 @@ class MessengerService {
     }
   }
 
+  List<ChatMessage> getGroupInvitations() {
+    if (_handle <= 0) return const [];
+    final data = jsonDecode(bridge.messengerGetGroupInvitations(_handle));
+    if (data is! List) return const [];
+    return data
+        .whereType<Map<String, dynamic>>()
+        .map(ChatMessage.fromJson)
+        .where((m) => m.groupInvitation?.status == 'pending')
+        .toList();
+  }
+
+  ChatMessage respondGroupInvitation(String messageId, {required bool accept}) {
+    if (!isReady || messageId.isEmpty) throw StateError('invalid_request');
+    final response =
+        jsonDecode(
+              bridge.messengerRespondGroupInvitation(
+                _handle,
+                messageId,
+                accept,
+              ),
+            )
+            as Map<String, dynamic>;
+    if (response['error'] case final String error) throw StateError(error);
+    final message = ChatMessage.fromJson(response);
+    if (message.msgId != messageId ||
+        message.groupInvitation?.status != (accept ? 'accepted' : 'declined')) {
+      throw StateError('invitation_storage');
+    }
+    if (accept) getGroups();
+    rememberMessagePreview(message.chatId, message);
+    return message;
+  }
+
   bool inviteToGroup(String groupUid, String userId) {
     if (_handle <= 0) return false;
     final r = bridge.messengerInviteToGroup(_handle, groupUid, userId);
-    return r.contains('"ok"');
+    final response = jsonDecode(r);
+    return response is Map &&
+        response['status'] == 'ok' &&
+        response['error'] == null;
   }
 
   String? generateReloginSignature() {
@@ -262,28 +307,78 @@ class MessengerService {
     }
   }
 
-  bool applyReloginSignature(String signature) {
-    if (_handle <= 0 ||
+  @protected
+  Future<bool> requestAccountTransfer(int handle, String signature) =>
+      bridge.messengerApplyReloginSignatureAsync(handle, signature);
+
+  Future<AccountTransferResult> applyReloginSignature(String signature) {
+    final key = signature.trim();
+    if (key.isEmpty ||
+        key.contains('\x00') ||
+        !isReady ||
+        _disposed ||
         _activeAttachment != null ||
-        _pendingConnectionChanges > 0 ||
-        !File(_config.rnsConfig).existsSync()) {
-      return false;
+        _pendingConnectionChanges > 0) {
+      return Future.value(AccountTransferResult.failed);
     }
-    final r = bridge.messengerApplyReloginSignature(_handle, signature);
-    if (!r.contains('"ok"')) return false;
-    // Import is already committed. From here on even a failed restart must
-    // not expose the previous account's profile, history or folder selection.
-    _loadMe();
-    _config.username = _currentUsername ?? '';
-    _loadConfig();
-    _cache.reset(_cacheScope);
-    refreshAccount();
-    unawaited(chatFolders.open(_cacheScope));
-    try {
-      return _recreate(_currentUsername ?? _config.username);
-    } finally {
+    return runConnectionChange(() async {
+      final saved = config;
+      if (!await _prepareRnsConfig(saved.rnsConfig, saved.muninnAddr) ||
+          !isReady ||
+          _disposed ||
+          _activeAttachment != null) {
+        return AccountTransferResult.failed;
+      }
+
+      // Hand exclusive use of the handle to the worker. In particular, a
+      // synchronous read or dispose must not wait behind native profile locks.
+      _stopEventListening?.call();
+      _stopEventListening = null;
+      final handle = _handle;
+      _handle = 0;
+      _transferringAccount = true;
+      bool imported;
+      try {
+        imported = await requestAccountTransfer(handle, key);
+      } catch (_) {
+        imported = false;
+      } finally {
+        _transferringAccount = false;
+      }
+      if (_disposed) {
+        await bridge.messengerDestroyAsync(handle);
+        return AccountTransferResult.failed;
+      }
+      _handle = handle;
+      if (!imported) {
+        _startPolling();
+        _poll();
+        return AccountTransferResult.failed;
+      }
+
+      // The import has committed. Even if restarting fails, never expose
+      // the previous profile or ask the user to apply a second transfer.
+      _loadMe();
+      _config.username = _currentUsername ?? '';
+      _loadConfig();
+      final importedConfig = _config;
+      final scope = _cacheScope;
+      _cache.reset(scope);
       refreshAccount();
-    }
+      unawaited(chatFolders.open(scope));
+      try {
+        await Future.wait([
+          stopCore(),
+          _accountSetup.open(scope, _currentUsername, imported: true),
+        ]);
+        if (!_disposed && await _startSavedCore(importedConfig)) {
+          return AccountTransferResult.restored;
+        }
+      } catch (_) {
+        // The committed profile remains available for a connection retry.
+      }
+      return AccountTransferResult.reconnect;
+    });
   }
 
   /// Only the setup flow owns generated configs. An explicit path passed to
@@ -336,6 +431,7 @@ class MessengerService {
     required String rnsConfig,
     bool? useAutoInterface,
   }) async {
+    if (_disposed || _transferringAccount) return false;
     if (isReady) return true;
     muninnAddr = AppConfig.normalizeMuninnAddr(muninnAddr);
     if (!AppConfig.isValidMuninnAddr(muninnAddr) ||
@@ -375,6 +471,10 @@ class MessengerService {
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       return false;
     }
+    if (_disposed) {
+      await stopCore();
+      return false;
+    }
     final previousId = _loadMe();
     _loadConfig();
     try {
@@ -403,13 +503,16 @@ class MessengerService {
         );
       }
       await _cache.open(_cacheScope);
+      await _accountSetup.open(_cacheScope, _currentUsername);
     } catch (_) {
       await stopCore();
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       return false;
     }
+    if (_disposed) return false;
     refreshAccount();
     await chatFolders.open(_cacheScope);
+    if (_disposed) return false;
     getHiddenChatIds();
     getGroups();
     loadPeers();
@@ -497,6 +600,10 @@ class MessengerService {
     // needed. A user can also change the form while the core is stopped.
     if (!isReady && (!await _startSavedCore(config) || !isReady)) return false;
     final active = config;
+    if (updated.username != active.username &&
+        loginError(updated.username) != null) {
+      return false;
+    }
     if (active.username == updated.username &&
         active.chunkTtl == updated.chunkTtl &&
         active.muninnAddr == updated.muninnAddr &&
@@ -525,6 +632,7 @@ class MessengerService {
   }
 
   void dispose() {
+    _disposed = true;
     unawaited(RnsMulticast.setEnabled(false));
     _account.dispose();
     activeChat.dispose();
@@ -558,7 +666,7 @@ class MessengerService {
   }
 
   void _setMuninnConnectionState(MuninnConnectionState state) {
-    if (_muninnConnectionState == state) return;
+    if (_disposed || _muninnConnectionState == state) return;
     _muninnConnectionState = state;
     _eventCtrl.add(MuninnConnectionEvent(state));
   }
@@ -1097,10 +1205,11 @@ class MessengerService {
   }
 
   Future<bool> setUsername(String username) => runConnectionChange(() {
+    if (loginError(username) != null) return Future.value(false);
     final current = config;
     return _saveRnsConfig(
       AppConfig(
-        username: username,
+        username: username.trim(),
         muninnAddr: current.muninnAddr,
         chunkTtl: current.chunkTtl,
         dbPath: current.dbPath,
@@ -1108,37 +1217,6 @@ class MessengerService {
       ),
     );
   });
-
-  bool _recreate(String username) {
-    if (_handle <= 0 || _dbPath == null || username.isEmpty) return false;
-    _stopEventListening?.call();
-    _stopEventListening = null;
-    _setMuninnConnectionState(MuninnConnectionState.connecting);
-    bridge.messengerDestroy(_handle);
-    _handle = bridge.messengerCreate(
-      username,
-      _config.muninnAddr,
-      _dbPath!,
-      _config.chunkTtl,
-      rnsConfig: _config.rnsConfig,
-    );
-    if (_handle <= 0) {
-      _setMuninnConnectionState(MuninnConnectionState.disconnected);
-      return false;
-    }
-    _loadMe();
-    _loadConfig();
-    if (_cache.scope != _cacheScope) {
-      _cache.reset(_cacheScope);
-      refreshAccount();
-      unawaited(chatFolders.open(_cacheScope));
-    }
-    getHiddenChatIds();
-    getGroups();
-    loadPeers();
-    _startPolling();
-    return true;
-  }
 
   String get _cacheScope => FrontendCache.scopeFor(
     _dbPath!,

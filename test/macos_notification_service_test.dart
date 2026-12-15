@@ -48,6 +48,25 @@ void main() {
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
   test(
+    'a resume refreshes denial, grant and revocation without prompting again',
+    () async {
+      permitted = false;
+      await service.init(onNotificationTap: (_) {});
+      expect(service.notificationsEnabled, isFalse);
+      for (final allowed in [true, false, true]) {
+        permitted = allowed;
+        await service.refreshPermissions();
+        expect(service.notificationsEnabled, allowed);
+      }
+      expect(
+        calls.where((call) => call.method == 'requestPermissions'),
+        hasLength(1),
+      );
+      expect(calls.where((call) => call.method == 'show'), isEmpty);
+    },
+  );
+
+  test(
     'opening a chat removes its old alerts and leaves other chats alone',
     () async {
       await service.init(onNotificationTap: (_) {});

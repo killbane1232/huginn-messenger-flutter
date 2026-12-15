@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../models/message_markdown.dart';
 import '../services/platform_service.dart';
+import 'message_formatting.dart';
 
 /// Telegram-style message typography, using the containing bubble's colors.
 class MessageMarkdownText extends StatefulWidget {
@@ -14,6 +15,7 @@ class MessageMarkdownText extends StatefulWidget {
   final TextStyle? style;
   final Color? accentColor;
   final Future<bool> Function(String)? onOpenLink;
+  final MessageTranslation? translate;
 
   const MessageMarkdownText({
     super.key,
@@ -21,6 +23,7 @@ class MessageMarkdownText extends StatefulWidget {
     this.style,
     this.accentColor,
     this.onOpenLink,
+    this.translate,
   });
 
   @override
@@ -30,6 +33,8 @@ class MessageMarkdownText extends StatefulWidget {
 class _MessageMarkdownTextState extends State<MessageMarkdownText> {
   late MessageMarkdown _document;
   final _recognizers = <MessageInline, TapGestureRecognizer>{};
+
+  String _t(String en, String ru) => widget.translate?.call(en, ru) ?? ru;
 
   @override
   void initState() {
@@ -67,9 +72,11 @@ class _MessageMarkdownTextState extends State<MessageMarkdownText> {
   Future<void> _copy(String text) async {
     try {
       await Clipboard.setData(ClipboardData(text: text));
-      if (mounted) _notice('Код скопирован');
+      if (mounted) _notice(_t('Code copied', 'Код скопирован'));
     } catch (_) {
-      if (mounted) _notice('Не удалось скопировать код');
+      if (mounted) {
+        _notice(_t('Could not copy code', 'Не удалось скопировать код'));
+      }
     }
   }
 
@@ -81,7 +88,9 @@ class _MessageMarkdownTextState extends State<MessageMarkdownText> {
 
   Future<void> _openLink(String url) async {
     final opened = await (widget.onOpenLink ?? PlatformService.openUrl)(url);
-    if (!opened && mounted) _notice('Не удалось открыть ссылку');
+    if (!opened && mounted) {
+      _notice(_t('Could not open link', 'Не удалось открыть ссылку'));
+    }
   }
 
   List<InlineSpan> _spans(
@@ -121,6 +130,8 @@ class _MessageMarkdownTextState extends State<MessageMarkdownText> {
         case MessageInlineKind.code:
           return TextSpan(
             text: node.text,
+            semanticsLabel:
+                '${node.text}. ${_t("Copy code", "Скопировать код")}',
             style: style.copyWith(
               fontFamily: 'monospace',
               fontSize: (style.fontSize ?? 14) * 0.94,
@@ -166,6 +177,7 @@ class _MessageMarkdownTextState extends State<MessageMarkdownText> {
               constraints: BoxConstraints(maxWidth: maxWidth),
               child: _Spoiler(
                 key: ObjectKey(node),
+                translate: _t,
                 node: node,
                 style: style,
                 accent: accent,
@@ -233,6 +245,7 @@ class _MessageMarkdownTextState extends State<MessageMarkdownText> {
                 final block when block.kind == MessageBlockKind.code =>
                   _CodeBlock(
                     key: ObjectKey(block),
+                    translate: _t,
                     text: block.text,
                     language: block.language,
                     style: style,
@@ -313,6 +326,7 @@ class _MessageMarkdownTextState extends State<MessageMarkdownText> {
 }
 
 class _CodeBlock extends StatefulWidget {
+  final MessageTranslation translate;
   final String text;
   final String language;
   final TextStyle style;
@@ -320,6 +334,7 @@ class _CodeBlock extends StatefulWidget {
 
   const _CodeBlock({
     super.key,
+    required this.translate,
     required this.text,
     required this.language,
     required this.style,
@@ -352,13 +367,24 @@ class _CodeBlockState extends State<_CodeBlock> {
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('Не удалось скопировать код')),
+        SnackBar(
+          content: Text(
+            widget.translate(
+              'Could not copy code',
+              'Не удалось скопировать код',
+            ),
+          ),
+        ),
       );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final t = widget.translate;
+    final copyLabel = _copied
+        ? t('Copied', 'Скопировано')
+        : t('Copy code', 'Скопировать код');
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
@@ -385,7 +411,9 @@ class _CodeBlockState extends State<_CodeBlock> {
                   children: [
                     Expanded(
                       child: Text(
-                        widget.language.isEmpty ? 'Код' : widget.language,
+                        widget.language.isEmpty
+                            ? t('Code', 'Код')
+                            : widget.language,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: widget.style.copyWith(
@@ -401,13 +429,15 @@ class _CodeBlockState extends State<_CodeBlock> {
                       child: Align(
                         alignment: Alignment.centerRight,
                         child: Tooltip(
-                          message: _copied ? 'Скопировано' : 'Скопировать код',
+                          message: copyLabel,
+                          excludeFromSemantics: true,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Flexible(
                                 child: Text(
-                                  _copied ? 'Скопировано' : 'Копировать',
+                                  _copied ? copyLabel : t('Copy', 'Копировать'),
+                                  semanticsLabel: copyLabel,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: widget.style.copyWith(
@@ -439,6 +469,10 @@ class _CodeBlockState extends State<_CodeBlock> {
             padding: const EdgeInsets.all(12),
             child: SelectableText(
               widget.text,
+              contextMenuBuilder: (_, state) => MessageFormattingContextMenu(
+                editableTextState: state,
+                translate: t,
+              ),
               textDirection: TextDirection.ltr,
               style: widget.style.copyWith(
                 fontFamily: 'monospace',
@@ -454,6 +488,7 @@ class _CodeBlockState extends State<_CodeBlock> {
 }
 
 class _Spoiler extends StatefulWidget {
+  final MessageTranslation translate;
   final MessageInline node;
   final TextStyle style;
   final Color accent;
@@ -461,6 +496,7 @@ class _Spoiler extends StatefulWidget {
 
   const _Spoiler({
     super.key,
+    required this.translate,
     required this.node,
     required this.style,
     required this.accent,
@@ -474,37 +510,42 @@ class _Spoiler extends StatefulWidget {
 class _SpoilerState extends State<_Spoiler> {
   bool _revealed = false;
 
+  void _toggle() => setState(() => _revealed = !_revealed);
+
   @override
   Widget build(BuildContext context) {
-    if (_revealed) return widget.revealed();
+    final label = _revealed
+        ? widget.translate('Hide spoiler', 'Скрыть спойлер')
+        : widget.translate('Show spoiler', 'Показать спойлер');
     return Semantics(
       container: true,
-      excludeSemantics: true,
+      excludeSemantics: !_revealed,
       button: true,
-      label: 'Показать спойлер',
-      onTap: () => setState(() => _revealed = true),
+      label: label,
+      onTap: _toggle,
       child: Tooltip(
-        message: 'Показать спойлер',
+        message: label,
         excludeFromSemantics: true,
         child: Material(
           type: MaterialType.transparency,
           child: InkWell(
-            onTap: () => setState(() => _revealed = true),
+            onTap: _toggle,
+            excludeFromSemantics: true,
             borderRadius: BorderRadius.circular(4),
-            child: ExcludeSemantics(
-              child: SelectionContainer.disabled(
-                child: CustomPaint(
-                  foregroundPainter: _SpoilerDust(widget.accent),
-                  child: Text(
-                    widget.node.plainText(),
-                    style: widget.style.copyWith(
-                      color: Colors.transparent,
-                      decoration: TextDecoration.none,
+            child: _revealed
+                ? widget.revealed()
+                : SelectionContainer.disabled(
+                    child: CustomPaint(
+                      foregroundPainter: _SpoilerDust(widget.accent),
+                      child: Text(
+                        widget.node.plainText(),
+                        style: widget.style.copyWith(
+                          color: Colors.transparent,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
-            ),
           ),
         ),
       ),

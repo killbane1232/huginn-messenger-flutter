@@ -13,12 +13,19 @@ enum RnsInterfaceMode {
       this == auto || this == autoAndTcp || this == autoAndPublic;
   bool get usesPublic => this == publicNode || this == autoAndPublic;
   bool get usesTcp => this != auto;
-  String get label => switch (this) {
-    auto => 'AutoInterface (local network)',
-    tcp => 'TCP node',
+  String get label => localizedLabel((en, ru) => en);
+  String localizedLabel(String Function(String, String) t) => switch (this) {
+    auto => t(
+      'AutoInterface (local network)',
+      'AutoInterface (локальная сеть)',
+    ),
+    tcp => t('TCP node', 'Узел TCP'),
     autoAndTcp => 'AutoInterface + TCP',
-    publicNode => 'Internet (automatic node)',
-    autoAndPublic => 'AutoInterface + Internet (automatic)',
+    publicNode => t('Internet (automatic node)', 'Интернет (автовыбор узла)'),
+    autoAndPublic => t(
+      'AutoInterface + Internet (automatic)',
+      'AutoInterface + интернет (авто)',
+    ),
   };
 }
 
@@ -45,10 +52,14 @@ class RnsSettings {
 
   String get address => AppConfig.normalizeMuninnAddr(destination);
 
-  String? get validationError {
+  String? get validationError => localizedValidationError((en, ru) => en);
+  String? localizedValidationError(String Function(String, String) t) {
     if (!address.startsWith('rns://') ||
         !AppConfig.isValidMuninnAddr(address)) {
-      return 'Enter rns:// followed by the 32 hexadecimal characters from Muninn.';
+      return t(
+        'Enter rns:// followed by the 32 hexadecimal characters from Muninn.',
+        'После rns:// введите 32 шестнадцатеричных символа адреса Muninn.',
+      );
     }
     if (!usesTcp || usesPublic && host.isEmpty) return null;
     final value = host.trim();
@@ -57,10 +68,16 @@ class RnsSettings {
       r'^(?=.{1,253}$)[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?$',
     );
     if (value.isEmpty || (ip == null && !hostname.hasMatch(value))) {
-      return 'Enter the TCP node hostname or IP address, without a URL or port.';
+      return t(
+        'Enter the TCP node hostname or IP address, without a URL or port.',
+        'Введите имя или IP-адрес TCP-узла без схемы URL и порта.',
+      );
     }
     if (port < 1 || port > 65535) {
-      return 'TCP port must be between 1 and 65535.';
+      return t(
+        'TCP port must be between 1 and 65535.',
+        'Задайте порт TCP от 1 до 65535.',
+      );
     }
     return null;
   }

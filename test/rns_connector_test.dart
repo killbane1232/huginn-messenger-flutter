@@ -48,27 +48,20 @@ void main() {
           return RnsNodeProbe(n, InternetAddress(n.host), Duration.zero);
         },
       );
-  test(
-    'first RNS failure restores the running production HTTP connection',
-    () async {
-      var restored = false;
-      final connector = RnsConnector(
-        store: store,
-        directory: directory,
-        stop: () async {},
-        activate: (_, _) async => false,
-        restoreFallback: () async {
-          restored = true;
-        },
-      );
-      await expectLater(
-        connector.connect(automatic, onStatus: (_) {}),
-        throwsStateError,
-      );
-      expect(restored, isTrue);
-      expect(await store.load(), isNull);
-    },
-  );
+  test('first failed search leaves no unverified connection', () async {
+    final connector = RnsConnector(
+      store: store,
+      directory: directory,
+      stop: () async {},
+      activate: (_, _) async => false,
+    );
+    await expectLater(
+      connector.connect(automatic, onStatus: (_) {}),
+      throwsStateError,
+    );
+    expect(await File(store.configPath).exists(), isFalse);
+    expect(await store.load(), isNull);
+  });
   test(
     'measures all 50 nodes and keeps trying RNS until the 25th route works',
     () async {

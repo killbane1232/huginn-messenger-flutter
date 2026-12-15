@@ -9,7 +9,7 @@ export PATH="/usr/local/flutter/bin:$PATH"
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 
-echo "=== 1. Building Huginn core libraries from latest main ==="
+echo "=== 1. Building Huginn core libraries from the pinned submodule ==="
 cd "$ROOT"
 scripts/build-core-libraries.sh
 

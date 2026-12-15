@@ -10,7 +10,6 @@ import 'huginn_messenger.dart';
 import 'src/services/platform_service.dart';
 import 'src/services/connection_lifecycle.dart';
 import 'src/services/message_notification_dispatcher.dart';
-import 'src/models/rns_settings.dart';
 import 'src/services/rns_settings_store.dart';
 import 'src/services/rns_connector.dart';
 import 'src/widgets/rns_setup_screen.dart';
@@ -22,7 +21,6 @@ import 'src/services/app_update_monitor.dart';
 import 'src/services/app_update_service.dart';
 import 'src/widgets/sticker_picker.dart';
 import 'src/widgets/inline_keyboard.dart';
-import 'src/widgets/muninn_ice_dialog.dart';
 import 'src/widgets/muninn_connection_indicator.dart';
 import 'src/widgets/chat_date_separator.dart';
 import 'src/widgets/message_markdown_text.dart';
@@ -69,14 +67,21 @@ bool _needsLoginSetup(String? username) {
 }
 
 class HuginnApp extends StatefulWidget {
-  const HuginnApp({super.key});
+  const HuginnApp({
+    super.key,
+    this.service,
+    this.openSettings = RnsSettingsStore.open,
+  });
+
+  final MessengerService? service;
+  final Future<RnsSettingsStore> Function() openSettings;
 
   @override
   State<HuginnApp> createState() => _HuginnAppState();
 }
 
 class _HuginnAppState extends State<HuginnApp> {
-  final _service = MessengerService();
+  late final _service = widget.service ?? MessengerService();
   late final _connectionLifecycle = ConnectionLifecycle(
     onResume: _resumeConnection,
   );
@@ -196,6 +201,7 @@ class _HuginnAppState extends State<HuginnApp> {
   void _scheduleNotificationNavigation() {
     if (_loading ||
         _error != null ||
+        _needsNetwork ||
         _needsLogin ||
         _pendingNotificationChatId == null ||
         _notificationNavigationScheduled) {
@@ -256,53 +262,71 @@ class _HuginnAppState extends State<HuginnApp> {
   }
 
   Future<void> _init() async {
+    if (!_loading) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       await _service.appearanceSettings.load();
-      final store = await RnsSettingsStore.open();
-      _rnsSettings = await store.load();
-      if (_rnsSettings == null) {
-        // Existing release users keep their account, database and HTTP servers.
-        final ok = await _service.init();
-        if (!ok) throw StateError('Failed to init messenger');
-        unawaited(_initPlatformServices());
+      final store = await widget.openSettings();
+      try {
+        final saved = await store.load();
+        _rnsSettings = saved;
+        if (saved == null) {
+          // A new installation and a previous release without a destination
+          // both use the same setup. Do not initialize a temporary account.
+          if (mounted) {
+            setState(() {
+              _loading = false;
+              _needsNetwork = true;
+            });
+          }
+          return;
+        }
+        // Reuse the last selected node without discovery, even while offline.
+        if (!await RnsConnector.resumeSaved(_service, store, saved)) {
+          throw StateError('Could not start Reticulum');
+        }
+      } catch (_) {
         if (mounted) {
           setState(() {
             _loading = false;
-            _needsNetwork = false;
-            _needsLogin = _needsLoginSetup(_service.currentUsername);
+            _needsNetwork = true;
+            _error = _service.appearanceSettings.text(
+              'Could not load the saved RNS connection. Check the destination or import your connection settings.',
+              'Не удалось восстановить подключение RNS. Проверьте адрес Muninn или импортируйте настройки.',
+            );
           });
         }
-        _scheduleNotificationNavigation();
         return;
       }
-      // Restore saved native configuration without public-node discovery. This
-      // also lets a sticky service recover while offline and without a window.
-      if (await _service.init(useAutoInterface: _rnsSettings!.usesAuto)) {
-        unawaited(_initPlatformServices());
-        if (mounted) {
-          setState(() {
-            _loading = false;
-            _needsNetwork = false;
-            _needsLogin = _needsLoginSetup(_service.currentUsername);
-          });
-        }
-        _scheduleNotificationNavigation();
-      } else {
-        await _connectRns(_rnsSettings!);
-      }
+      _showConnectedSession();
     } catch (error) {
       if (mounted) {
         setState(() {
           _loading = false;
-          _needsNetwork = _rnsSettings != null;
-          _error = 'Could not connect: $error';
+          _error = 'Could not start Huginn: $error';
         });
       }
     }
   }
 
+  void _showConnectedSession() {
+    if (!mounted) return;
+    unawaited(_initPlatformServices());
+    setState(() {
+      _loading = false;
+      _needsNetwork = false;
+      _error = null;
+      _needsLogin = _needsLoginSetup(_service.currentUsername);
+    });
+    _scheduleNotificationNavigation();
+  }
+
   Future<void> _connectRns(RnsSettings settings) async {
-    final store = await RnsSettingsStore.open();
+    final store = await widget.openSettings();
     final connector = RnsConnector.forService(_service, store);
     _rnsConnector = connector;
     late final RnsSettings selected;
@@ -316,17 +340,8 @@ class _HuginnAppState extends State<HuginnApp> {
     } finally {
       if (identical(_rnsConnector, connector)) _rnsConnector = null;
     }
-    unawaited(_initPlatformServices());
-    if (mounted) {
-      setState(() {
-        _rnsSettings = selected;
-        _loading = false;
-        _needsNetwork = false;
-        _error = null;
-        _needsLogin = _needsLoginSetup(_service.currentUsername);
-      });
-    }
-    _scheduleNotificationNavigation();
+    _rnsSettings = selected;
+    _showConnectedSession();
   }
 
   void _cancelRnsSearch() {
@@ -415,7 +430,8 @@ class _HuginnAppState extends State<HuginnApp> {
           onOpenUpdates: _openUpdates,
           showNotification: _showUpdateNotification,
           notificationsReady: _notificationsReady,
-          canPresent: !_loading && !_needsLogin,
+          canPresent:
+              !_loading && !_needsLogin && !_needsNetwork && _error == null,
           text: _service.appearanceSettings.text,
           child: child!,
         ),
@@ -429,21 +445,6 @@ class _HuginnAppState extends State<HuginnApp> {
                         const CircularProgressIndicator(),
                         const SizedBox(height: 16),
                         MuninnConnectionIndicator(service: _service),
-                        if (_rnsSettings != null) ...[
-                          const SizedBox(height: 12),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 24),
-                            child: ValueListenableBuilder<String>(
-                              valueListenable: _rnsProgress,
-                              builder: (_, value, _) =>
-                                  Text(value, textAlign: TextAlign.center),
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: _cancelRnsSearch,
-                            child: const Text('Cancel search'),
-                          ),
-                        ],
                       ],
                     ),
                   ),
@@ -452,6 +453,10 @@ class _HuginnAppState extends State<HuginnApp> {
             : _needsNetwork
             ? RnsSetupScreen(
                 initial: _rnsSettings,
+                initialNotice: _service.appearanceSettings.text(
+                  'Huginn uses Reticulum. Enter your Muninn RNS destination or import your settings. Your existing account and messages will be kept.',
+                  'Huginn работает через Reticulum. Введите RNS-адрес Muninn или импортируйте настройки. Ваш аккаунт и история сообщений сохранятся.',
+                ),
                 initialError: _error,
                 onConnect: _connectRns,
                 progress: _rnsProgress,
@@ -475,7 +480,7 @@ class _HuginnAppState extends State<HuginnApp> {
                 ),
               )
             : _needsLogin
-            ? FirstLaunchScreen(
+            ? FirstLoginScreen(
                 service: _service,
                 onComplete: () {
                   if (mounted) {
@@ -488,35 +493,6 @@ class _HuginnAppState extends State<HuginnApp> {
       ),
     );
   }
-}
-
-class FirstLaunchScreen extends StatefulWidget {
-  final MessengerService service;
-  final VoidCallback onComplete;
-
-  const FirstLaunchScreen({
-    super.key,
-    required this.service,
-    required this.onComplete,
-  });
-
-  @override
-  State<FirstLaunchScreen> createState() => _FirstLaunchScreenState();
-}
-
-class _FirstLaunchScreenState extends State<FirstLaunchScreen> {
-  bool _connectionConfigured = false;
-
-  @override
-  Widget build(BuildContext context) => _connectionConfigured
-      ? FirstLoginScreen(
-          service: widget.service,
-          onComplete: widget.onComplete,
-        )
-      : SettingsScreen.connectionSetup(
-          service: widget.service,
-          onComplete: () => setState(() => _connectionConfigured = true),
-        );
 }
 
 class FirstLoginScreen extends StatefulWidget {
@@ -3165,21 +3141,12 @@ class SettingsScreen extends StatefulWidget {
   final MessengerService service;
   final bool openUpdates;
   final UpdateCheck? initialUpdateCheck;
-  final VoidCallback? onConnectionConfigured;
   const SettingsScreen({
     super.key,
     required this.service,
     this.openUpdates = false,
     this.initialUpdateCheck,
-  }) : onConnectionConfigured = null;
-
-  const SettingsScreen.connectionSetup({
-    super.key,
-    required this.service,
-    required VoidCallback onComplete,
-  }) : onConnectionConfigured = onComplete,
-       openUpdates = false,
-       initialUpdateCheck = null;
+  });
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -3187,16 +3154,10 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   late TextEditingController _uCtrl;
-  final _serverCtrl = TextEditingController();
-  late List<String> _servers;
-  late Map<String, MuninnIceConfig> _iceProfiles;
-  String _activeServer = '';
-  String? _serverError;
   String _ttl = '1w';
   bool _saving = false;
   _SettingsSection? _section;
   UpdateCheck? _updateCheck;
-  bool get _connectionSetup => widget.onConnectionConfigured != null;
   String _t(String en, String ru) =>
       widget.service.appearanceSettings.text(en, ru);
 
@@ -3205,13 +3166,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     final c = widget.service.config;
     _uCtrl = TextEditingController(text: c.username);
-    _servers = c.allMuninnServers;
-    _iceProfiles = Map.of(c.muninnIce);
-    _activeServer = c.muninnAddr;
     _ttl = c.chunkTtl;
-    if (_connectionSetup) {
-      _section = _SettingsSection.connection;
-    } else if (widget.openUpdates) {
+    if (widget.openUpdates) {
       _section = _SettingsSection.updates;
     }
     _updateCheck = widget.initialUpdateCheck;
@@ -3227,7 +3183,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     _uCtrl.dispose();
-    _serverCtrl.dispose();
     super.dispose();
   }
 
@@ -3376,49 +3331,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  bool _addServer() {
-    final address = AppConfig.normalizeMuninnAddr(_serverCtrl.text);
-    String? error;
-    if (!AppConfig.isValidMuninnAddr(address)) {
-      error =
-          'Enter an http(s) URL without a path, credentials, query or fragment';
-    } else if (_servers.contains(address)) {
-      error = 'This server is already in the list';
-    } else if (_servers.length >= AppConfig.maxMuninnServers) {
-      error = 'You can add up to ${AppConfig.maxMuninnServers} servers';
-    }
-    setState(() {
-      _serverError = error;
-      if (error == null) {
-        _servers.add(address);
-        _serverCtrl.clear();
-      }
-    });
-    return error == null;
-  }
-
-  Future<void> _editServer(String server) async {
-    final result = await showDialog<MuninnServerEdit>(
-      context: context,
-      builder: (_) => MuninnIceDialog(
-        server: server,
-        config: _iceProfiles[server] ?? MuninnIceConfig(),
-        existingServers: _servers,
-      ),
-    );
-    if (mounted && result != null) {
-      setState(() {
-        _servers[_servers.indexOf(server)] = result.address;
-        _iceProfiles.remove(server);
-        _iceProfiles[result.address] = result.ice;
-        _serverError = null;
-      });
-    }
-  }
-
   Future<void> _editRnsNetwork() async {
     final store = await RnsSettingsStore.open();
-    final initial = await store.load();
+    RnsSettings? initial;
+    try {
+      initial = await store.load();
+    } catch (_) {
+      // A damaged settings file should not prevent editing the connection.
+    }
     if (!mounted) return;
     final progress = ValueNotifier<String>('Connecting to Reticulum…');
     RnsConnector? connector;
@@ -3449,25 +3369,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       progress.dispose();
     }
-    if (mounted) {
-      setState(() {
-        final current = widget.service.config;
-        _servers = current.allMuninnServers;
-        _iceProfiles = Map.of(current.muninnIce);
-        _activeServer = current.muninnAddr;
-      });
-    }
+    if (mounted) setState(() {});
   }
 
   Future<void> _save() async {
-    final connection = _section == _SettingsSection.connection;
-    if (connection && _serverCtrl.text.trim().isNotEmpty && !_addServer()) {
-      return;
-    }
-    if (connection && _servers.isEmpty) {
-      setState(() => _serverError = 'Add at least one Muninn server');
-      return;
-    }
     final current = widget.service.config;
     final updated = AppConfig(
       username: _section == _SettingsSection.profile
@@ -3477,28 +3382,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       chunkTtl: _section == _SettingsSection.storage ? _ttl : current.chunkTtl,
       dbPath: current.dbPath,
       rnsConfig: current.rnsConfig,
-      muninnServers: current.muninnServers,
-      muninnIce: connection ? _iceProfiles : current.muninnIce,
     );
-    if (connection) updated.setMuninnServers(_servers);
     setState(() => _saving = true);
     try {
-      final ok = updated.isRns
-          ? await widget.service.saveRnsConfig(updated)
-          : widget.service.saveConfig(updated);
+      final ok = await widget.service.saveRnsConfig(updated);
       if (!mounted) return;
-      if (ok) {
-        if (_connectionSetup) {
-          widget.onConnectionConfigured!();
-          return;
-        }
-        final saved = widget.service.config;
-        setState(() {
-          _servers = saved.allMuninnServers;
-          _iceProfiles = Map.of(saved.muninnIce);
-          _activeServer = saved.muninnAddr;
-        });
-      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -3614,25 +3502,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     listenable: widget.service.appearanceSettings,
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
-        if (_connectionSetup) {
-          return PopScope(
-            canPop: !_saving,
-            child: Scaffold(
-              appBar: AppBar(
-                automaticallyImplyLeading: false,
-                title: Text(_t('Connect to Muninn', 'Подключение к Muninn')),
-                bottom: MuninnConnectionIndicator(service: widget.service),
-              ),
-              body: SafeArea(
-                top: false,
-                child: AbsorbPointer(
-                  absorbing: _saving,
-                  child: _sectionBody(_SettingsSection.connection),
-                ),
-              ),
-            ),
-          );
-        }
         final wide = constraints.maxWidth >= 820;
         final section = _section ?? (wide ? _SettingsSection.general : null);
         return PopScope(
@@ -3759,117 +3628,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
             if (section == _SettingsSection.connection) ...[
-              if (_connectionSetup) ...[
-                Text(
-                  _t(
-                    'Set up your Muninn connection, then choose a login or scan a relogin QR code.',
-                    'Настройте подключение к Muninn, затем введите логин или отсканируйте QR-код релогина.',
-                  ),
-                ),
-                const SizedBox(height: 24),
-              ],
-              if (!widget.service.config.isRns) ...[
-                _sectionHeader(
-                  'Muninn servers',
-                  Icons.dns_outlined,
-                  colorScheme,
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Huginn selects the fastest available server at startup and when '
-                  'reconnecting. Save to apply changes.',
-                ),
-                const SizedBox(height: 8),
-                for (final server in _servers)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(
-                      server == _activeServer
-                          ? Icons.check_circle_outline
-                          : Icons.dns_outlined,
-                    ),
-                    title: Text(server),
-                    onTap: () => _editServer(server),
-                    subtitle: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (server == _activeServer)
-                          const Text('Active server'),
-                        Text(
-                          'STUN: ${_iceProfiles[server]?.stunUrls.length ?? 0} · '
-                          'TURN: ${_iceProfiles[server]?.turnUrls.length ?? 0}',
-                        ),
-                      ],
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: 'Edit server',
-                          icon: const Icon(Icons.tune),
-                          onPressed: () => _editServer(server),
-                        ),
-                        IconButton(
-                          tooltip: 'Remove server',
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: () => setState(() {
-                            _servers.remove(server);
-                            _iceProfiles.remove(server);
-                            _serverError = null;
-                          }),
-                        ),
-                      ],
-                    ),
-                  ),
-                TextField(
-                  controller: _serverCtrl,
-                  keyboardType: TextInputType.url,
-                  autocorrect: false,
-                  decoration: InputDecoration(
-                    labelText: 'New Muninn server',
-                    hintText: 'https://muninn.example.org',
-                    errorText: _serverError,
-                    errorMaxLines: 3,
-                    border: const OutlineInputBorder(),
-                  ),
-                  onSubmitted: (_) => _addServer(),
-                ),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  onPressed: _addServer,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Add server'),
-                ),
-                const SizedBox(height: 24),
-              ],
-              ...[
-                _sectionHeader('Reticulum', Icons.hub_outlined, colorScheme),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('RNS network'),
-                  subtitle: Text(
-                    widget.service.config.isRns
-                        ? _activeServer
-                        : 'Connect through Reticulum',
-                  ),
-                  trailing: const Icon(Icons.settings_ethernet),
-                  onTap: _saving ? null : _editRnsNetwork,
-                ),
-                const SizedBox(height: 24),
-              ],
-              const SizedBox(height: 24),
-              FilledButton.icon(
-                onPressed: _saving ? null : _save,
-                icon: Icon(
-                  _connectionSetup ? Icons.arrow_forward : Icons.save_outlined,
-                ),
-                label: Text(
-                  _saving
-                      ? _t('Saving…', 'Сохранение…')
-                      : _connectionSetup
-                      ? _t('Continue', 'Продолжить')
-                      : _t('Save', 'Сохранить'),
-                ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.hub_outlined),
+                title: Text(_t('RNS network', 'Сеть RNS')),
+                subtitle: Text(widget.service.config.muninnAddr),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _saving ? null : _editRnsNetwork,
               ),
             ],
             if (section == _SettingsSection.general) ...[

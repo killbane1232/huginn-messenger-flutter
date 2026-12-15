@@ -19,13 +19,13 @@ class SettingsTestService extends MessengerService {
   SettingsTestService() : super(frontendDatabase: MemorySettingsDatabase());
   AppConfig value = AppConfig(
     username: 'alice',
-    muninnAddr: 'https://first.example',
+    muninnAddr: 'rns://0123456789abcdef0123456789abcdef',
     chunkTtl: '1m',
   );
   @override
   AppConfig get config => value;
   @override
-  bool saveConfig(AppConfig config) {
+  Future<bool> saveRnsConfig(AppConfig config) async {
     value = config;
     return true;
   }
@@ -95,7 +95,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(service.value.username, 'bob');
       expect(service.value.chunkTtl, '1m');
-      expect(service.value.muninnAddr, 'https://first.example');
+      expect(
+        service.value.muninnAddr,
+        'rns://0123456789abcdef0123456789abcdef',
+      );
       await tester.pageBack();
       await tester.pumpAndSettle();
       await select(tester, 'storage');

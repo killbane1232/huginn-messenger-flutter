@@ -1,27 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/huginn_messenger.dart';
 import 'package:huginn_messenger/src/services/frontend_database.dart';
 import 'package:sqlite3/sqlite3.dart';
 
-Future<void> _serve(SendPort output) async {
-  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-  output.send('http://127.0.0.1:${server.port}');
-  await for (final request in server) {
-    await request.drain<void>();
-    if (request.uri.path == '/health') {
-      request.response.write('{"status":"ok"}');
-    } else if (request.method == 'POST') {
-      request.response.statusCode = HttpStatus.created;
-    } else {
-      request.response.write('[]');
-    }
-    await request.response.close();
-  }
-}
+import 'support/offline_rns.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -31,10 +16,7 @@ void main() {
       final directory = await Directory.systemTemp.createTemp(
         'huginn-storage-native-',
       );
-      final output = ReceivePort();
-      final server = await Isolate.spawn(_serve, output.sendPort);
-      final address = await output.first as String;
-      output.close();
+
       final path = '${directory.path}/core.db';
       final service = MessengerService(
         frontendDatabase: FrontendDatabase(
@@ -44,15 +26,13 @@ void main() {
       addTearDown(() async {
         service.dispose();
         await service.flushFrontendCache();
-        server.kill(priority: Isolate.immediate);
+
         await directory.delete(recursive: true);
       });
       expect(
-        await service.init(
-          username: 'alice',
-          muninnAddr: address,
-          dbPath: path,
-        ),
+        await (await OfflineRns.create(
+          directory,
+        )).start(service, path, username: 'alice'),
         isTrue,
       );
       final original = File('${directory.path}/original.txt')

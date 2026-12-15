@@ -1,14 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/peer.dart';
 import '../models/peer_link.dart';
 import '../models/chat_message.dart';
 import '../models/config.dart';
-import '../models/muninn_ice_config.dart';
 import '../models/app_event.dart';
 import '../models/group_chat.dart';
 import '../models/saved_messages.dart';
@@ -240,32 +238,15 @@ class MessengerService {
 
   Future<bool> init({
     String? username,
-    String muninnAddr = '',
+    required String muninnAddr,
     String? dbPath,
     String chunkTtl = '1w',
-    List<String>? muninnServers,
-    Map<String, MuninnIceConfig>? muninnIce,
-    String? rnsConfig,
+    required String rnsConfig,
     bool? useAutoInterface,
   }) async {
     if (isReady) return true;
     muninnAddr = AppConfig.normalizeMuninnAddr(muninnAddr);
-    if (muninnAddr.isNotEmpty && !AppConfig.isValidMuninnAddr(muninnAddr)) {
-      return false;
-    }
-    if (muninnServers != null) {
-      final candidates = AppConfig(
-        muninnAddr: muninnAddr,
-        muninnServers: muninnServers,
-      ).allMuninnServers;
-      if (candidates.isEmpty ||
-          candidates.length > AppConfig.maxMuninnServers ||
-          !candidates.every(AppConfig.isValidMuninnAddr)) {
-        return false;
-      }
-    }
-    if (muninnIce != null &&
-        muninnIce.values.any((ice) => ice.validationError != null)) {
+    if (!AppConfig.isValidMuninnAddr(muninnAddr) || rnsConfig.trim().isEmpty) {
       return false;
     }
     _setMuninnConnectionState(MuninnConnectionState.connecting);
@@ -289,64 +270,32 @@ class MessengerService {
         dbPath,
         chunkTtl,
         rnsConfig: rnsConfig,
-        muninnServers: muninnServers,
-        muninnIce: muninnIce?.map(
-          (server, ice) => MapEntry(server, ice.toJson()),
-        ),
       );
     } catch (_) {
       await RnsMulticast.setEnabled(false);
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       rethrow;
     }
-    // Omitted servers ask the core to load SQLite settings. On first launch,
-    // pass the complete bundled list before selection and registration.
-    if (_handle == bridge.messengerMuninnAddressRequired &&
-        muninnAddr.isEmpty &&
-        muninnServers == null) {
-      try {
-        final data = await rootBundle.loadString('assets/config.json');
-        final initialConfig = AppConfig.fromJson(
-          jsonDecode(data) as Map<String, dynamic>,
-        );
-        final candidates = initialConfig.allMuninnServers;
-        if (candidates.isEmpty ||
-            candidates.length > AppConfig.maxMuninnServers ||
-            !candidates.every(AppConfig.isValidMuninnAddr)) {
-          _setMuninnConnectionState(MuninnConnectionState.disconnected);
-          return false;
-        }
-        initialConfig.setMuninnServers(candidates);
-        muninnAddr = initialConfig.muninnAddr;
-        muninnServers = initialConfig.muninnServers;
-        muninnIce = initialConfig.muninnIce;
-        if (muninnIce.values.any((ice) => ice.validationError != null)) {
-          _setMuninnConnectionState(MuninnConnectionState.disconnected);
-          return false;
-        }
-      } catch (_) {
-        _setMuninnConnectionState(MuninnConnectionState.disconnected);
-        return false;
-      }
-      _handle = await bridge.messengerCreateAsync(
-        username,
-        muninnAddr,
-        dbPath,
-        chunkTtl,
-        muninnServers: muninnServers,
-        muninnIce: muninnIce.map(
-          (server, ice) => MapEntry(server, ice.toJson()),
-        ),
-      );
-    }
     if (_handle <= 0) {
       await RnsMulticast.setEnabled(false);
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       return false;
     }
-    _loadMe();
+    final previousId = _loadMe();
     _loadConfig();
     try {
+      // The core returns the old UUID only for the same signing identity.
+      final login = _currentUsername;
+      if (previousId != null &&
+          previousId.isNotEmpty &&
+          login != null &&
+          login.isNotEmpty &&
+          _currentUserId != null) {
+        await frontendDatabase.migrateCache(
+          FrontendCache.scopeFor(dbPath, previousId, login),
+          _cacheScope,
+        );
+      }
       await _cache.open(_cacheScope);
     } catch (_) {
       await stopCore();
@@ -388,7 +337,9 @@ class MessengerService {
 
   Future<bool> recoverRnsConnection() {
     // A settings search owns the core until it either commits or rolls back.
-    if (_pendingConnectionChanges > 0 || !_config.isRns || _dbPath == null) {
+    if (_pendingConnectionChanges > 0 ||
+        !_config.hasRnsConnection ||
+        _dbPath == null) {
       return Future.value(false);
     }
     return runConnectionChange(() async {
@@ -398,8 +349,6 @@ class MessengerService {
       return init(
         username: saved.username,
         muninnAddr: saved.muninnAddr,
-        muninnServers: saved.muninnServers,
-        muninnIce: saved.muninnIce,
         chunkTtl: saved.chunkTtl,
         dbPath: _dbPath,
         rnsConfig: saved.rnsConfig,
@@ -408,43 +357,13 @@ class MessengerService {
     });
   }
 
-  /// Keep the full native config, including peer ID, when trying another transport.
-  String snapshotConnection() => bridge.messengerGetConfig(_handle);
-
-  Future<bool> restoreConnection(String snapshot) async {
-    final previous = AppConfig.fromJson(
-      jsonDecode(snapshot) as Map<String, dynamic>,
-    );
-    final path = _dbPath;
-    await stopCore();
-    if (!await init(
-      username: previous.username,
-      muninnAddr: previous.muninnAddr,
-      muninnServers: previous.muninnServers,
-      muninnIce: previous.muninnIce,
-      chunkTtl: previous.chunkTtl,
-      dbPath: path,
-      rnsConfig: previous.rnsConfig,
-      useAutoInterface: false,
-    )) {
-      return false;
-    }
-    if (!bridge.messengerSaveConfig(_handle, snapshot).contains('"ok"')) {
-      return false;
-    }
-    await stopCore();
-    return init(dbPath: path, useAutoInterface: false);
-  }
-
   Future<bool> saveRnsConfig(AppConfig updated) =>
       runConnectionChange(() => _saveRnsConfig(updated));
 
   Future<bool> _saveRnsConfig(AppConfig updated) async {
     if (!isReady ||
-        !updated.isRns ||
-        updated.rnsConfig.isEmpty ||
-        updated.username.trim().isEmpty ||
-        !updated.allMuninnServers.every(AppConfig.isValidMuninnAddr)) {
+        !updated.hasRnsConnection ||
+        updated.username.trim().isEmpty) {
       return false;
     }
     final result = bridge.messengerSaveConfig(
@@ -459,7 +378,6 @@ class MessengerService {
       muninnAddr: updated.muninnAddr,
       dbPath: _dbPath,
       chunkTtl: updated.chunkTtl,
-      muninnServers: updated.muninnServers,
       rnsConfig: updated.rnsConfig,
     );
   }
@@ -568,8 +486,8 @@ class MessengerService {
     } catch (_) {}
   }
 
-  void _loadMe() {
-    if (_handle <= 0) return;
+  String? _loadMe() {
+    if (_handle <= 0) return null;
     final json = bridge.messengerGetMe(_handle);
     if (json.isNotEmpty) {
       try {
@@ -577,8 +495,10 @@ class MessengerService {
         _currentUserId = data['id'] as String?;
         _currentPeerKey = data['peer_key'] as String?;
         _currentUsername = data['username'] as String?;
+        return data['legacy_peer_id'] as String?;
       } catch (_) {}
     }
+    return null;
   }
 
   void _loadConfig() {
@@ -894,46 +814,6 @@ class MessengerService {
     }
   }
 
-  bool saveConfig(AppConfig newConfig) {
-    if (_handle <= 0) return false;
-    final candidates = newConfig.allMuninnServers;
-    if (candidates.isEmpty ||
-        candidates.length > AppConfig.maxMuninnServers ||
-        !candidates.every(AppConfig.isValidMuninnAddr)) {
-      return false;
-    }
-    newConfig.setMuninnServers(candidates);
-    if (newConfig.muninnIce.values.any((ice) => ice.validationError != null)) {
-      return false;
-    }
-    newConfig.muninnIce = newConfig.muninnIce.map(
-      (server, ice) => MapEntry(server, ice.normalized()),
-    );
-    final previousConfig = config;
-    final previous = previousConfig.allMuninnServers.toSet();
-    final needsReconnect =
-        newConfig.rnsConfig != previousConfig.rnsConfig ||
-        newConfig.username != _currentUsername ||
-        previous.length != candidates.length ||
-        !previous.containsAll(candidates) ||
-        candidates.any(
-          (server) => !newConfig
-              .iceFor(server)
-              .sameSettingsAs(previousConfig.iceFor(server)),
-        );
-    final r = bridge.messengerSaveConfig(
-      _handle,
-      jsonEncode(newConfig.toJson()),
-    );
-    if (r.contains('"ok"')) {
-      _config = newConfig;
-      if (needsReconnect) return _recreate(newConfig.username);
-      _loadConfig();
-      return true;
-    }
-    return false;
-  }
-
   Future<bool> setUsername(String username) async {
     if (_handle <= 0 || _dbPath == null) return false;
     _loadConfig();
@@ -943,10 +823,8 @@ class MessengerService {
       chunkTtl: _config.chunkTtl,
       dbPath: _config.dbPath,
       rnsConfig: _config.rnsConfig,
-      muninnServers: _config.muninnServers,
-      muninnIce: _config.muninnIce,
     );
-    return newConfig.isRns ? saveRnsConfig(newConfig) : saveConfig(newConfig);
+    return saveRnsConfig(newConfig);
   }
 
   bool _recreate(String username, {bool resetCache = false}) {
@@ -961,10 +839,6 @@ class MessengerService {
       _dbPath!,
       _config.chunkTtl,
       rnsConfig: _config.rnsConfig,
-      muninnServers: _config.muninnServers,
-      muninnIce: _config.muninnIce.map(
-        (server, ice) => MapEntry(server, ice.toJson()),
-      ),
     );
     if (_handle <= 0) {
       _setMuninnConnectionState(MuninnConnectionState.disconnected);

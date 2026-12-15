@@ -9,6 +9,7 @@ class RnsSetupScreen extends StatefulWidget {
     super.key,
     this.initial,
     this.initialError,
+    this.initialNotice,
     required this.onConnect,
     this.progress,
     this.onCancel,
@@ -17,6 +18,7 @@ class RnsSetupScreen extends StatefulWidget {
   final VoidCallback? onCancel;
   final RnsSettings? initial;
   final String? initialError;
+  final String? initialNotice;
   final Future<void> Function(RnsSettings) onConnect;
 
   @override
@@ -163,8 +165,9 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
               const SizedBox(height: 12),
-              const Text(
-                'Enter the RNS destination of Muninn and choose how to join Reticulum.',
+              Text(
+                widget.initialNotice ??
+                    'Enter the RNS destination of Muninn and choose how to join Reticulum.',
               ),
               const SizedBox(height: 16),
               Wrap(

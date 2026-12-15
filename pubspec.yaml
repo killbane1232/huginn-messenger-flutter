@@ -35,6 +35,5 @@ flutter:
     enable-swift-package-manager: false
   uses-material-design: true
   assets:
-    - assets/config.json
     - assets/default_stickers.json
     - assets/migrations/

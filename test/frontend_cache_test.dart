@@ -119,6 +119,20 @@ void main() {
     },
   );
 
+  test('endpoint migration preserves legacy data and newer edits', () async {
+    final old = FrontendCache.scopeFor('huginn.db', 'uuid', 'alice');
+    final current = FrontendCache.scopeFor('huginn.db', 'rns', 'alice');
+    await db.writeCache(old, {'chat_folders': '[]', 'unread_chats': '["bob"]'});
+    await db.migrateCache(old, current);
+    expect(await db.readCache(current), await db.readCache(old));
+    await db.writeCache(current, {'unread_chats': '[]'});
+    await db.migrateCache(old, current);
+    await cache.open(current);
+    expect(cache.unreadChats, isEmpty);
+    await cache.open(old);
+    expect(cache.unreadChats, {'bob'});
+  });
+
   test(
     'older snapshots default to read and clearing unread survives restart',
     () async {

@@ -65,7 +65,6 @@ ${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n  
         Platform.environment['HUGINN_RNS_MUNINN']!,
         [],
         environment: {
-          'MUNINN_TRANSPORT': 'rns',
           'MUNINN_RNS_CONFIG': serverConfig.path,
           'MUNINN_STORE_DRIVER': 'sqlite',
           'MUNINN_STORE_DSN': '${serverDirectory.path}/muninn.db',
@@ -163,7 +162,7 @@ ${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n  
       expect(selected.host, publicHost ?? '127.0.0.1');
       expect((await store.load())!.nodeName, 'Local RNS fixture');
       expect(service.muninnConnectionState, MuninnConnectionState.connected);
-      expect(service.config.isRns, isTrue);
+      expect(service.config.hasRnsConnection, isTrue);
       expect(service.config.rnsConfig, store.configPath);
       await waitConnected(service);
       if (publicHost != null) {
@@ -191,13 +190,11 @@ ${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n  
         dbPath,
         '1w',
         rnsConfig: store.configPath,
-        muninnServers: const [],
       );
       expect(orphan, greaterThan(0));
       expect(
         await service.init(
           muninnAddr: destination,
-          muninnServers: const [],
           dbPath: dbPath,
           rnsConfig: store.configPath,
         ),
@@ -247,7 +244,6 @@ ${autoServer ? '  [[Test Auto]]\n    type = AutoInterface\n    enabled = Yes\n  
         await service.init(
           username: 'auto-native',
           muninnAddr: 'rns://0123456789abcdef0123456789abcdef',
-          muninnServers: const [],
           dbPath: '${directory.path}/core.db',
           rnsConfig: store.configPath,
           useAutoInterface: true,

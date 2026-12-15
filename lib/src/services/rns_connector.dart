@@ -16,7 +16,6 @@ class RnsConnector {
     required this.directory,
     required this.activate,
     required this.stop,
-    this.restoreFallback,
     this.runExclusive,
     RnsSearchCancellation? cancellation,
   }) : cancellation = cancellation ?? RnsSearchCancellation();
@@ -24,12 +23,26 @@ class RnsConnector {
   final RnsNodeDirectory directory;
   final Future<bool> Function(RnsSettings settings, bool verify) activate;
   final Future<void> Function() stop;
-  final Future<void> Function()? restoreFallback;
   final Future<RnsSettings> Function(Future<RnsSettings> Function())?
   runExclusive;
   final RnsSearchCancellation cancellation;
 
   void cancel() => cancellation.cancel();
+
+  /// Use the committed settings instead of any unverified node left in the
+  /// native config after an interrupted search. Never consult a public directory.
+  static Future<bool> resumeSaved(
+    MessengerService service,
+    RnsSettingsStore store,
+    RnsSettings saved,
+  ) async {
+    await store.writeConfig(saved);
+    return service.init(
+      muninnAddr: saved.address,
+      rnsConfig: store.configPath,
+      useAutoInterface: saved.usesAuto,
+    );
+  }
 
   factory RnsConnector.forService(
     MessengerService service,
@@ -38,30 +51,17 @@ class RnsConnector {
     String? dbPath,
   }) {
     final control = RnsSearchCancellation();
-    final previousHttp = service.isReady && !service.config.isRns
-        ? service.snapshotConnection()
-        : null;
     return RnsConnector(
       store: store,
       directory: directory ?? RnsNodeDirectory(cacheDirectory: store.directory),
       cancellation: control,
       stop: service.stopCore,
       runExclusive: service.runConnectionChange,
-      restoreFallback: previousHttp == null
-          ? null
-          : () async {
-              if (!await service.restoreConnection(previousHttp)) {
-                throw StateError(
-                  'Could not restore the previous HTTP connection',
-                );
-              }
-            },
       activate: (settings, verify) async {
         // Never race cancellation against native initialization: shutdown must
         // wait for its handle before another core can be created.
         final ok = await service.init(
           muninnAddr: settings.address,
-          muninnServers: const [],
           dbPath: dbPath,
           rnsConfig: store.configPath,
           useAutoInterface: settings.usesAuto,
@@ -215,11 +215,7 @@ class RnsConnector {
     } catch (error) {
       if (changed) {
         await stop();
-        if (restoreFallback != null) {
-          onStatus('Restoring the previous connection…');
-          await restoreFallback!();
-          await store.clearConnection();
-        } else if (previous != null) {
+        if (previous != null) {
           onStatus('Restoring the previous RNS connection…');
           try {
             if (!await _try(previous, verify: false, restoring: true)) {

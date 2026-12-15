@@ -1,32 +1,27 @@
 # Flutter-приложение Huginn Messenger
 
-Этот документ описывает актуальный Flutter-клиент из каталога
-`huginn_messenger`. Сетевой протокол, криптография, WebRTC и SQLite-хранилище
-сообщений находятся в Go-ядре из submodule `src/huginn-messenger`. Стикеры
-и кэш интерфейса хранятся отдельно во фронтенде в `frontend.sqlite`. При сборке
-исходники обновляются до последнего `main`, компилируются в shared library
-и подключаются через C ABI и Dart FFI.
-
-Документ составлен по состоянию кода на 11 августа 2026 года. Раздел
-[Сверка с существующими схемами](#сверка-с-существующими-схемами) фиксирует
-границы Flutter, standalone Go UI и Muninn после синхронизации документации.
+Flutter-клиент использует Go-ядро из подмодуля `src/huginn-messenger`.
+Ядро отвечает за Reticulum, криптографию и SQLite-хранилище сообщений.
+Стикеры и кэш интерфейса хранятся отдельно в `frontend.sqlite`.
+Сборка использует закреплённый коммит ядра и подключает библиотеку
+через C ABI и Dart FFI.
 
 ## Назначение приложения
 
 Flutter-клиент предоставляет пользовательский интерфейс для:
 
-- первого входа и переноса существующей идентичности;
-- поиска прямых контактов и групп;
-- личных и групповых чатов;
-- отправки текста, файлов и текстовых стикеров;
-- ответов на сообщения и пересылки;
-- локальных уведомлений и перехода в чат по нажатию на уведомление;
-- список серверов Muninn и TTL чанков;
+- первого входа и переноса существующей идентичности,
+- поиска прямых контактов и групп,
+- личных и групповых чатов,
+- отправки текста, файлов и текстовых стикеров,
+- ответов на сообщения и пересылки,
+- локальных уведомлений и перехода в чат по нажатию на уведомление,
+- настройки подключения RNS и TTL чанков,
 - открытия загруженных вложений средствами операционной системы.
 
-Flutter не реализует собственный сервер сообщений. Muninn используется для
-регистрации и обнаружения пиров, WebRTC-сигналинга и метаданных офлайн-чанков.
-Содержимое сообщений и файлов передаётся между Huginn-пирами.
+Клиент обращается к Muninn через RNS для регистрации, обнаружения пиров и
+обмена метаданными офлайн-чанков. Устройства передают сообщения и файлы
+друг другу через Reticulum.
 
 ## Архитектура
 
@@ -36,7 +31,7 @@ flowchart TB
         UI[Material UI\nmain.dart]
         Service[MessengerService]
         Models[Dart models]
-        Poller[Event poller\n50 ms, up to 16 events]
+        Poller[Native callback\nup to 16 events per batch]
         FFI[Dart FFI bridge]
         Platform[Platform and notification services]
 
@@ -61,8 +56,8 @@ flowchart TB
     end
 
     subgraph Network[Network]
-        Muninn[Muninn\nREST + WebSocket signaling]
-        Peers[Huginn peers\nP2P WebRTC DataChannel]
+        Muninn[Muninn\nRNS]
+        Peers[Huginn peers\nReticulum]
         Storage[Storage peers\noffline chunks]
     end
 
@@ -81,7 +76,7 @@ flowchart TB
 | `lib/src/models/` | Dart-представления конфигурации, пиров, групп, сообщений и событий |
 | `lib/src/ffi/messenger_bridge.dart` | Ручная загрузка динамической библиотеки и вызовы экспортированного C ABI |
 | upstream `bridge.go` | Таблица native-инстансов, JSON-контракт с Dart и очередь событий |
-| upstream `internal/` | Криптография, доставка, WebRTC, Muninn-клиент и SQLite-хранилище |
+| upstream `internal/` | Криптография, доставка через RNS, клиент Muninn и SQLite-хранилище |
 | platform runners | Упаковка native-библиотеки и функции конкретной ОС |
 
 Ключевые правила границы Flutter/Go:
@@ -110,9 +105,9 @@ huginn_messenger/
 ├── linux/                                 # Linux runner и упаковка готовой библиотеки
 ├── ios/ macos/                           # Apple runners + локальное Go-ядро
 ├── windows/                              # runner без полной сборки в build.sh
-├── src/huginn-messenger/                  # Go core submodule, branch = main
+├── src/huginn-messenger/                  # закреплённый подмодуль Go
 ├── native/linux/                          # собранная Linux library, ignored
-├── scripts/build-core-libraries.sh        # обновление main и сборка ядра
+├── scripts/build-core-libraries.sh        # сборка ядра
 ├── pubspec.yaml
 └── build.sh                               # сборка core + Android + Linux
 ```
@@ -126,50 +121,53 @@ huginn_messenger/
 ```mermaid
 sequenceDiagram
     participant App as HuginnApp
+    participant C as RnsConnector
     participant S as MessengerService
-    participant FFI as Dart FFI
     participant Go as Go core
     participant M as Muninn
-
-    App->>S: init()
-    S->>S: выбрать username и путь huginn.db
-    S->>FFI: messenger_create_with_config(...)
-    FFI->>Go: создать Messenger и SQLite store
-    Go-->>FFI: handle
-    Go->>M: регистрация пира в фоне
-    S->>FFI: get_me, get_config, get_peers
-    S->>S: запустить polling каждые 50 ms
-    S-->>App: ready
-
-    alt login пустой или временный UUID
-        App->>App: показать настройку подключения к Muninn
-        App->>S: сохранить настройки соединения
-        App->>App: показать FirstLoginScreen
-    else login настроен
-        App->>App: показать HomeScreen
+    App->>App: прочитать rns/connection.json
+    alt настройки отсутствуют или повреждены
+        App->>App: RnsSetupScreen
+        App->>C: connect(settings)
+    else есть сохранённые настройки
+        App->>C: resumeSaved(settings)
     end
-
-    App->>App: инициализировать уведомления и platform services
+    C->>C: записать конфигурацию Reticulum
+    C->>S: init(muninnAddr, rnsConfig)
+    S->>Go: messenger_create_with_config с huginn.db
+    Go-->>S: handle
+    Go->>M: регистрация через RNS
+    S->>Go: get_me, get_config, get_peers
+    S->>S: открыть кэш и запустить обработку событий
+    S-->>C: ready
+    C-->>App: подключение настроено
+    alt login пустой или временный UUID
+        App->>App: FirstLoginScreen
+    else login настроен
+        App->>App: HomeScreen
+    end
 ```
 
-При первом запуске Dart создаёт временный UUID, если имя пользователя ещё не
-известно. `FirstLaunchScreen` сначала показывает настройку подключения к Muninn
-(серверы HTTP/STUN/TURN или Reticulum). После успешного сохранения кнопкой
-**Continue** открывается `FirstLoginScreen`, который требует обычный непустой
-login либо позволяет на Android считать QR-код relogin. После смены login или
-успешного relogin `MessengerService` уничтожает старый native-инстанс и создаёт
-новый с той же базой данных.
+При первичной настройке адрес Muninn задают вручную или импортируют.
+В автоматическом режиме узел сохраняется после проверки маршрута через RNS.
+Ручное подключение можно настроить офлайн. При следующем запуске клиент
+восстанавливает выбранный узел из `connection.json` без запроса каталога.
 
-При завершении Flutter отменяет подписки и таймер, вызывает
-`messenger_destroy`, останавливает Android foreground service и закрывает
-контроллеры потоков.
+После обновления ядро читает имя и ключи из прежней базы.
+Если для того же ключа появился новый RNS-адрес, `messenger_get_me`
+возвращает прежний UUID в `legacy_peer_id`. Клиент копирует кэш и папки
+в область нового адреса только при её первом открытии. Повторный запуск
+и отмена поиска сохраняют последующие правки пользователя.
+
+При остановке ядра клиент отключает обработку событий, вызывает
+`messenger_destroy` и освобождает Wi-Fi MulticastLock Android.
 
 ## Идентификаторы
 
 В приложении различаются три значения:
 
-- `peer_id` — идентификатор конкретного WebRTC endpoint;
-- `login` — отображаемое имя пользователя;
+- `peer_id` — RNS-адрес конкретного устройства,
+- `login` — отображаемое имя пользователя,
 - `Peer.key` — ключ маршрутизации вида `login:signature_key`.
 
 В UI показывается `Peer.displayLogin`, а для открытия чата, поиска истории и
@@ -181,13 +179,12 @@ login либо позволяет на Android считать QR-код relogin.
 
 ### Первый вход
 
-Если сохранённый login пуст или имеет вид UUID, сначала появляется настройка
-подключения к Muninn. Настройте серверы и их STUN/TURN-профили либо подключитесь
-через Reticulum, затем нажмите **Continue**. При ошибке сохранения экран остаётся
-открытым для повторной попытки. Профиль и другие разделы настроек на этом шаге
-недоступны. Пользователи с уже настроенным login сразу попадают в чаты.
+При отсутствии настроек RNS приложение открывает `RnsSetupScreen`.
+Укажите адрес Muninn, выберите интерфейс и нажмите **Connect**.
+При ошибке можно изменить параметры и повторить подключение.
+Пользователи с уже настроенным логином сразу попадают в чаты.
 
-После сохранения соединения открывается `FirstLoginScreen` с двумя сценариями:
+Для временного имени открывается `FirstLoginScreen` с двумя сценариями.
 
 1. Ввести новый login. Значение сохраняется в конфигурации Go-ядра, после чего
    native-инстанс пересоздаётся.
@@ -306,34 +303,22 @@ Relogin очищает состояние интерфейса и пересоб
 историю для синхронизации устройств и повторной отправки. Кэш превью
 не заменяет историю. Очереди доставки, чанки, приватные ключи и состояния
 загрузок принадлежат ядру; tombstone-записи удаления остаются там для защиты
-от повторного получения истории. Схема core и C ABI не изменяются.
+от повторного получения истории.
 
 ### Настройки
 
 `SettingsScreen` редактирует:
 
-- login;
-- список серверов Muninn с ручным добавлением и удалением;
-- STUN/TURN URLs и TURN username/password отдельно для каждого сервера;
-- TTL офлайн-чанков: один день, неделя или месяц;
+- login,
+- адрес Muninn и режим подключения через Reticulum,
+- TTL офлайн-чанков,
 - relogin-ключ.
 
-Сохранение login или списка Muninn пересоздаёт native-инстанс и применяет
-все изменённые поля вместе. TTL применяется при сохранении конфигурации.
-Список содержит от 1 до 17 уникальных HTTP(S) origins без пути, учётных данных,
-query и fragment. Полный список поступает в ядро до выбора сервера и регистрации;
-активный сервер выбирается автоматически и отображается в настройках.
-Удалённые серверы не возвращаются при следующем запуске.
-Устаревшие глобальные поля TURN больше не читаются; миграция SQLite удаляет их.
-`muninn_ice` хранит профили по нормализованному адресу Muninn. Диалог
-`MuninnIceDialog` редактирует адрес Muninn, `stun_urls`, `turn_urls`, `turn_username`,
-`turn_password`; **Apply** меняет черновик, **Save** сохраняет его и пересоздаёт
-клиент при изменении адреса или профиля. Изменение адреса переносит его ICE-профиль
-на новый ключ, сохраняя порядок серверов; дубликаты и неверные адреса отклоняются.
-Пустые списки отключают STUN/TURN, удаление Muninn
-очищает его профиль. Учётные данные остаются локальными и не включаются в регистрацию.
-При автоматическом переключении профиль применяется к новым WebRTC-соединениям,
-а существующие продолжают использовать уже согласованный транспорт.
+**Настройки → Соединение → Сеть RNS** открывает ту же форму, что при первом
+запуске. Можно импортировать и экспортировать настройки. При отмене поиска
+восстанавливается прежнее сохранённое подключение. Если поиск был первым,
+клиент возвращается к форме, сохранив прежний аккаунт и локальную историю.
+Для изменения логина и TTL используется `MessengerService.saveRnsConfig`.
 
 ## Поток событий Go → Flutter
 
@@ -344,38 +329,35 @@ Go-bridge подписывается на события ядра и помещ�
 | `peers` | `PeersEvent` | Полный обновлённый список пиров |
 | `message` | `MessageEvent` | Новое входящее или локально сохранённое сообщение |
 | `file_ready` | `FileReadyEvent` | Файл полностью восстановлен и доступен по локальному пути |
-| `muninn_connection` | `MuninnConnectionEvent` | Состояние WebSocket к Muninn: `connecting` или `connected` |
+| `muninn_connection` | `MuninnConnectionEvent` | Состояние RNS-подключения к Muninn |
 
-Bridge проверяет локальное состояние WebSocket каждые 250 мс и публикует
-начальное состояние и его изменения. Сетевых запросов эта проверка не делает;
-успешный HTTP health check не считается подключением. При заполненной очереди
-текущее состояние будет отправлено повторно на следующем tick.
+Bridge сообщает приложению о состоянии связи с Muninn. Проверка доступности
+TCP-узла показывает только возможность открыть интерфейс Reticulum.
+Поиск публичного узла дополнительно ожидает подтверждённое подключение к Muninn.
 
 `MessengerService.muninnConnectionState` хранит последнее состояние, поэтому
 индикатор на новом экране сразу показывает его без ожидания следующего события.
 При создании или пересоздании ядра устанавливается `connecting`, при ошибке
 создания — `disconnected`. Метка показана при запуске, на экране первого входа,
-в списке чатов, чате, настройках и загрузках. Для её работы нужна библиотека
-Go-ядра с событием `muninn_connection`; C ABI не менялся.
+в списке чатов, чате, настройках и загрузках.
 
-Flutter каждые 50 мс вызывает `messenger_get_event(handle, 0)` и забирает до
-16 событий за один tick. Вызов неблокирующий, поэтому polling не ждёт внутри
-native-кода.
+Ядро уведомляет Flutter через `NativeCallable.listener` о новых событиях.
+Dart читает до 16 событий подряд через `messenger_get_event(handle, 0)`
+без блокировки UI. После полной пачки планируется следующая микрозадача.
 
 ```mermaid
 sequenceDiagram
     participant Core as Go core
     participant Q as bridge event queue
-    participant Poll as EventPoller
     participant S as MessengerService
     participant UI as Flutter screens
 
     Core->>Q: peers / message / file_ready / muninn_connection
-    loop каждые 50 ms
-        Poll->>Q: get_event(timeout=0), до 16 раз
-        Q-->>Poll: JSON event или пустая строка
-        Poll->>S: handleEvent(JSON)
-        S-->>UI: broadcast Stream<AppEvent>
+    Q-->>S: NativeCallable.listener
+    loop пока в очереди есть события
+        S->>Q: get_event(timeout=0)
+        Q-->>S: JSON
+        S-->>UI: Stream<AppEvent>
     end
 ```
 
@@ -386,19 +368,13 @@ native-очереди событие отбрасывается, а подпис
 
 ## Отправка и доставка
 
-`MessengerService.sendMessage` и `sendFile` вызывают C ABI, который ставит
-работу в ограниченную очередь Go. Успешный синхронный результат означает, что
-задача принята ядром, а не то, что адресат уже получил данные. Ошибки поиска
-пира, шифрования или сети после постановки задачи доступны только в native-логе.
+Методы `MessengerService.sendMessage` и `sendFile` передают задачу ядру через
+C ABI. После принятия сообщения в локальную очередь ядро отвечает за доставку и
+повторные попытки. При ошибке подготовки Flutter показывает её причину.
 
-Для текста ядро пытается открыть прямой WebRTC DataChannel. При успешной прямой
-отправке оно также создаёт офлайн-представление сообщения, чтобы сохранить
-резервный путь доставки. Файлы и недоступные получатели используют зашифрованные
-чанки размером 1 KiB, зарегистрированные в Muninn и размещённые у storage-пиров.
-
-Сигналинг между Huginn и Muninn идёт по WebSocket `/api/v1/ws`. Если WebSocket
-недоступен, остаётся HTTP polling сигналов каждые 500 мс. После установки
-соединения полезная нагрузка идёт напрямую между Huginn-пирами по WebRTC.
+Для связи с другими устройствами и Muninn ядро использует Reticulum. Для
+отложенной доставки Huginn размещает зашифрованные чанки на узлах хранения и
+регистрирует метаданные в Muninn.
 
 ## Файлы
 
@@ -439,7 +415,7 @@ Flutter использует обычный `sendMessage(groupUid, ...)`. Go-я�
 - группы;
 - метаданные файлов без локальных путей.
 
-Снимок передаётся по WebRTC частями до 32 KiB, сжимается gzip и проверяется по
+Снимок передаётся по RNS частями до 32 KiB, сжимается gzip и проверяется по
 SHA-256 перед транзакционным импортом. Содержимое файлов загружается позднее в
 фоне. Физический endpoint `peer_id` целевого устройства сохраняется.
 
@@ -456,9 +432,10 @@ Relogin заменяет ключи целевой идентичности. QR-
 | iOS | Статическое Go XCFramework для устройства и симулятора; сборка через `scripts/build-apple.sh ios` |
 | Windows | Dart умеет загрузить DLL, но `build.sh` не собирает и не упаковывает её |
 
-Android foreground service показывает постоянное low-priority уведомление и
-помогает сохранять процесс приложения. Отдельного headless Dart isolate он не
-создаёт: после остановки процесса Flutter polling событий выполняться не будет.
+На Android за движок Flutter и восстановление подключения отвечает сервис
+переднего плана. При закрытии окна ядро продолжает работать. После перезапуска
+сервиса клиент загружает сохранённые настройки RNS без поиска публичных узлов.
+После принудительной остановки потребуется ручной запуск.
 
 Android-уведомления используют канал `huginn_messages`; payload содержит
 `chat_id`. Обрабатываются как нажатия при работающем приложении, так и запуск из
@@ -494,7 +471,7 @@ Android и Linux.
 
 | Параметр | Значение |
 |---|---|
-| Muninn | массив `muninn_servers` в `assets/config.json` при первом запуске; затем SQLite; старый `muninn` поддерживается |
+| Muninn | RNS-адрес из `rns/connection.json` либо ручная настройка при первом запуске |
 | Chunk TTL | `1w` |
 | Database | `huginn.db` |
 
@@ -511,10 +488,8 @@ JSON начальной коллекции и `test/fixtures/frontend_v1.sqlite`
 
 ## Сборка и проверка
 
-Работать нужно из Git-репозитория `huginn_messenger`. Скрипт автоматически
-инициализирует submodule и обновляет его до последнего `main` командой
-`git submodule update --init --recursive --remote --checkout`. Одного
-`git clone --recurse-submodules` недостаточно: он использует сохранённый SHA.
+Скрипт инициализирует подмодуль `src/huginn-messenger` и собирает версию,
+закреплённую в репозитории клиента. Локальные изменения подмодуля блокируют сборку.
 
 ```bash
 cd /home/killbane/git/huginmunin/huginn_messenger
@@ -544,60 +519,26 @@ cd /home/killbane/git/huginmunin/huginn_messenger
 
 Можно собрать только библиотеки: `scripts/build-core-libraries.sh linux`
 или `scripts/build-core-libraries.sh android`, затем вызвать `flutter build`.
-Каждый запуск скрипта обновляет `main` и выводит фактический SHA в лог.
-Незакоммиченные изменения ядра и ошибки Git останавливают сборку.
+Скрипт выводит в журнал SHA использованного коммита.
 
 Go-ядро развивается в отдельном репозитории, доступном как submodule:
 
 ```bash
-git submodule update --init --recursive --remote --checkout -- src/huginn-messenger
+git submodule update --init --recursive --checkout -- src/huginn-messenger
 cd src/huginn-messenger
 GOCACHE=/tmp/huginmunin-messenger-go-cache /usr/local/go/bin/go test ./...
 make package-library
 ```
 
-Сборка только Flutter-кода не подтверждает совместимость C ABI. После изменения
-границы Dart/Go изменения должны попасть в `main` ядра; затем нужны пересборка
-shared library и сборка целевой платформы. Релизные артефакты ядра не скачиваются.
+После изменения границы Dart/Go обновите закреплённый коммит подмодуля, затем
+пересоберите библиотеку и целевое приложение. Проверьте FFI по
+[инструкции тестирования RNS](RNS_MANUAL_TEST.md).
 
-## Сверка с существующими схемами
+## Справочные материалы
 
-Проверены и синхронизированы внешний [README](../README.md), upstream
-[Go core README](https://github.com/killbane1232/huginn-messenger), подробная
-[architecture.md](https://github.com/killbane1232/huginn-messenger/blob/main/docs/architecture.md)
-и README [Muninn](../../muninn/README.md).
-
-| Документ | Область ответственности |
-|---|---|
-| `huginn_messenger/README.md` | Обзор Flutter-репозитория, сборка и ссылки на подробные документы |
-| `docs/flutter-application.md` | Flutter UI, FFI, platform services и пользовательские сценарии |
-| upstream `README.md` | Запуск и использование standalone Go-приложения |
-| upstream `docs/architecture.md` | Доставка, WebRTC, chunks, группы, relogin, web UI и C ABI |
-| `muninn/README.md` | Directory API, signaling, chunk metadata и stores Muninn |
-
-Критические границы теперь описаны одинаково:
-
-- Muninn signaling использует WebSocket `/api/v1/ws`; HTTP signals доступны как
-  optional fallback;
-- Flutter получает события через `messenger_get_event`, а SSE относится только
-  к standalone web UI;
-- размер payload-части равен 1024 байтам;
-- metadata получателя запрашиваются через `/api/v1/recipient/chunks`;
-- `pendingChunkLoop` работает каждые десять секунд и ограничен TTL;
-- группа не является отдельным WebRTC endpoint и не имеет
-  `groupHeartbeatLoop`;
-- relogin переносит gzip/SHA-256 snapshot чанками до 32 KiB и оставляет файлы
-  для фоновой загрузки.
-
-## Источники истины для сопровождения
-
-- Flutter-поток и UX: `lib/main.dart`.
-- Dart/native контракт: `lib/src/ffi/messenger_bridge.dart` и
-  upstream `bridge.go`.
-- Доставка и фоновые циклы: upstream `internal/messenger/`.
-- Signal transport: upstream `internal/muninn/rtc.go`.
-- Muninn routes: [`muninn/internal/api/server.go`](../../muninn/internal/api/server.go)
-  в соседнем Git-репозитории.
-- Платформенные возможности: Android manifest/Kotlin и Linux CMake runner.
-- Версии Flutter-зависимостей: `pubspec.yaml`; версия Go-ядра — последний
-  `main` submodule на момент запуска сборки, SHA указан в её логе.
+- [Сборка Flutter-клиента](../README.md)
+- [Обновление установленного клиента](RELEASE_COMPATIBILITY.md)
+- [Архитектура Go-ядра](https://github.com/killbane1232/huginn-messenger/blob/main/docs/architecture.md)
+- [Muninn](https://github.com/killbane1232/muninn)
+- `lib/src/ffi/messenger_bridge.dart` и `src/huginn-messenger/bridge.go` определяют границу Dart/Go.
+- `lib/src/services/rns_connector.dart` управляет выбором интерфейса и восстановлением подключения.

@@ -151,6 +151,31 @@ class FrontendDatabase implements StickerStore {
     }
   }
 
+  /// Seed a new RNS endpoint with the existing account's UI data. One SQL
+  /// statement keeps the copy atomic. Retrying after a crash or a cancelled
+  /// search must never overwrite edits made under the new endpoint.
+  Future<void> migrateCache(String previous, String current) async {
+    if (previous == current) return;
+    final path = await _initializedPath();
+    await Isolate.run(() {
+      final db = _open(path);
+      try {
+        db.execute(
+          '''
+          INSERT INTO frontend_cache (scope, key, value)
+          SELECT ?, key, value FROM frontend_cache
+          WHERE scope = ? AND NOT EXISTS (
+            SELECT 1 FROM frontend_cache WHERE scope = ?
+          )
+        ''',
+          [current, previous, current],
+        );
+      } finally {
+        db.close();
+      }
+    });
+  }
+
   Future<Map<String, String>> readCache(String scope) async {
     final path = await _initializedPath();
     return Isolate.run(() {

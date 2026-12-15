@@ -1,70 +1,58 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:huginn_messenger/src/models/config.dart';
+import 'package:huginn_messenger/huginn_messenger.dart';
+
+const destination = 'rns://0123456789abcdef0123456789abcdef';
 
 void main() {
-  test('legacy address and candidate list survive serialization', () {
-    expect(AppConfig().allMuninnServers, isEmpty);
-    expect(AppConfig.fromJson({}).allMuninnServers, isEmpty);
-    final config = AppConfig.fromJson({
-      'muninn': 'http://muninn.internal:8080',
-      'muninn_servers': ['https://backup.example'],
-      'turn_addr': 'legacy',
-      'turn_user': 'legacy',
-      'turn_pass': 'legacy',
-    });
-    final saved = config.toJson();
-    expect(AppConfig.fromJson(saved).allMuninnServers, [
-      'http://muninn.internal:8080',
-      'https://backup.example',
-    ]);
-    expect(saved.keys.where((key) => key.startsWith('turn_')), isEmpty);
+  test('only an RNS address and a configuration path start the core', () async {
+    final service = MessengerService();
+    addTearDown(service.dispose);
+    for (final invalid in [
+      '',
+      'http://127.0.0.1:8080',
+      'https://server.example',
+      'rns://1',
+    ]) {
+      expect(
+        await service.init(muninnAddr: invalid, rnsConfig: 'config'),
+        isFalse,
+      );
+      expect(
+        () => messengerCreate(
+          'alice',
+          invalid,
+          'unused',
+          '1w',
+          rnsConfig: 'config',
+        ),
+        throwsArgumentError,
+      );
+    }
+    expect(
+      await service.init(muninnAddr: destination, rnsConfig: '  '),
+      isFalse,
+    );
+    expect(service.isReady, isFalse);
   });
 
-  test('list-only bootstrap normalizes and deduplicates candidates', () {
+  test('obsolete addresses are not carried forward as a valid destination', () {
     final config = AppConfig.fromJson({
-      'muninn_servers': [
-        ' https://MUNINN.example.:443/ ',
-        'https://muninn.example',
-        'http://127.0.0.1:8080/',
-      ],
+      'username': 'alice',
+      'muninn': 'https://old.example',
+      'db_path': 'huginn.db',
+      'chunk_ttl': '1m',
     });
-    config.setMuninnServers(config.allMuninnServers);
-    expect(config.muninnAddr, 'https://muninn.example');
-    expect(config.muninnServers, ['http://127.0.0.1:8080']);
-    config.setMuninnServers(['http://127.0.0.1:8080']);
-    expect(config.muninnAddr, 'http://127.0.0.1:8080');
-    expect(config.muninnServers, isEmpty);
+    expect(config.hasRnsConnection, isFalse);
+    expect(config.muninnAddr, isEmpty);
+    config.muninnAddr = '  ${destination.toUpperCase()}  ';
+    config.rnsConfig = '/network/config';
+    expect(config.hasRnsConnection, isTrue);
+    expect(config.toJson(), {
+      'username': 'alice',
+      'muninn': destination,
+      'rns_config': '/network/config',
+      'chunk_ttl': '1m',
+    });
+    expect(config.dbPath, 'huginn.db');
   });
-
-  test(
-    'Muninn requires an HTTP origin, matching core candidate validation',
-    () {
-      for (final value in [
-        '',
-        'host:8080',
-        'ftp://host',
-        'https://',
-        'http://host?x=1',
-        'http://host?',
-        'http://host#fragment',
-        'http://host#',
-        'http://user:password@host',
-        'http://@host',
-        'http://host/path',
-        'http://host:0',
-        'http://host:65536',
-        'http://host:invalid',
-        'http://bad host',
-      ]) {
-        expect(AppConfig.isValidMuninnAddr(value), isFalse, reason: value);
-      }
-      for (final value in [
-        'https://host/',
-        'http://127.0.0.1:8080',
-        'http://[::1]:8080',
-      ]) {
-        expect(AppConfig.isValidMuninnAddr(value), isTrue, reason: value);
-      }
-    },
-  );
 }

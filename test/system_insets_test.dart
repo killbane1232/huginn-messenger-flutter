@@ -9,11 +9,13 @@ class _Messenger extends MessengerService {
   int saves = 0;
 
   @override
-  AppConfig get config =>
-      AppConfig(username: 'alice', muninnAddr: 'https://muninn.example');
+  AppConfig get config => AppConfig(
+    username: 'alice',
+    muninnAddr: 'rns://0123456789abcdef0123456789abcdef',
+  );
 
   @override
-  bool saveConfig(AppConfig config) {
+  Future<bool> saveRnsConfig(AppConfig config) async {
     saves++;
     return true;
   }

@@ -84,7 +84,7 @@ void main() {
       'muninn': destination,
       'rns_config': '/private/config',
     });
-    expect(config.isRns, isTrue);
+    expect(config.hasRnsConnection, isTrue);
     expect(AppConfig.fromJson(config.toJson()).rnsConfig, '/private/config');
     expect(
       AppConfig.normalizeMuninnAddr(destination.toUpperCase()),

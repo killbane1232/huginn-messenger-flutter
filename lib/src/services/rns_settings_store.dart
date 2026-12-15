@@ -45,10 +45,6 @@ class RnsSettingsStore {
     await _replace(_settings, jsonEncode(settings.toJson()));
   }
 
-  Future<void> clearConnection() async {
-    if (await _settings.exists()) await _settings.delete();
-  }
-
   Future<void> _replace(File file, String text) async {
     final pending = File('${file.path}.tmp');
     await pending.writeAsString(text, flush: true);

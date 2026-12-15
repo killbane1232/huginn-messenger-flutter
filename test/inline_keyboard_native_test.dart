@@ -1,42 +1,16 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/huginn_messenger.dart';
 import 'package:huginn_messenger/src/services/frontend_database.dart';
 import 'package:sqlite3/sqlite3.dart';
 
-Future<void> _serveBotDirectory(SendPort output) async {
-  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-  final peer = {
-    'login': 'keyboard-bot',
-    'encryption_key': base64Encode(List.filled(32, 3)),
-    'signature_key': base64Encode(List.filled(32, 4)),
-  };
-  output.send('http://127.0.0.1:${server.port}');
-  await for (final request in server) {
-    request.response.headers.contentType = ContentType.json;
-    if (request.uri.path == '/health') {
-      request.response.write('{"status":"ok"}');
-    } else if (request.method == 'POST') {
-      await request.drain<void>();
-      request.response.statusCode = HttpStatus.created;
-    } else if (request.uri.path == '/api/v1/peers' ||
-        request.uri.path.startsWith('/api/v1/keys/')) {
-      request.response.write(jsonEncode([peer]));
-    } else {
-      request.response.write('[]');
-    }
-    await request.response.close();
-  }
-}
+import 'support/offline_rns.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('native callback is queued durably and hidden after restart', () async {
-    final port = ReceivePort();
-    final server = await Isolate.spawn(_serveBotDirectory, port.sendPort);
     final directory = await Directory.systemTemp.createTemp('huginn-buttons-');
     final corePath = '${directory.path}/core.db';
     MessengerService createService() => MessengerService(
@@ -53,18 +27,11 @@ void main() {
 
     addTearDown(() async {
       await closeService();
-      server.kill(priority: Isolate.immediate);
-      port.close();
+
       await directory.delete(recursive: true);
     });
-    expect(
-      await service.init(
-        username: 'player',
-        dbPath: corePath,
-        muninnAddr: await port.first as String,
-      ),
-      isTrue,
-    );
+    final fixture = await OfflineRns.create(directory);
+    expect(await fixture.start(service, corePath, username: 'player'), isTrue);
     expect(service.searchPeers('keyboard-bot'), isEmpty);
     final bot = Peer(
       login: 'keyboard-bot',
@@ -116,7 +83,7 @@ void main() {
     database.close();
     service = createService();
     serviceDisposed = false;
-    expect(await service.init(dbPath: corePath), isTrue);
+    expect(await fixture.start(service, corePath), isTrue);
     final events = <AppEvent>[];
     final subscription = service.events.listen(events.add);
     final original = (await service.getMessagesPaginated(bot.key)).single;
@@ -170,7 +137,7 @@ void main() {
 
     service = createService();
     serviceDisposed = false;
-    expect(await service.init(dbPath: corePath), isTrue);
+    expect(await fixture.start(service, corePath), isTrue);
     expect((await service.getMessages(bot.key)).single.msgId, 'menu');
     expect(service.messagePreviews[bot.key]!.msgId, 'menu');
     expect(service.hasUnreadMessages(bot.key), isFalse);
@@ -197,7 +164,7 @@ void main() {
     await closeService();
     service = createService();
     serviceDisposed = false;
-    expect(await service.init(dbPath: corePath), isTrue);
+    expect(await fixture.start(service, corePath), isTrue);
     final restored = (await service.getMessages(
       bot.key,
     )).firstWhere((m) => m.msgId == outgoing.msgId);

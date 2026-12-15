@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'package:ffi/ffi.dart';
+import '../models/config.dart';
 
 DynamicLibrary _load() {
   if (Platform.isIOS) {
@@ -182,28 +183,28 @@ String _readAndFree(Pointer<Utf8> ptr) {
   return s;
 }
 
-// Omitted candidates load SQLite settings; -4 means none are saved.
-const messengerMuninnAddressRequired = -4;
-
 int messengerCreate(
   String username,
   String muninnAddr,
   String dbPath,
   String chunkTtl, {
-  List<String>? muninnServers,
-  Map<String, dynamic>? muninnIce,
-  String? rnsConfig,
+  required String rnsConfig,
 }) {
+  if (!AppConfig.isValidMuninnAddr(muninnAddr) || rnsConfig.trim().isEmpty) {
+    throw ArgumentError(
+      'An RNS destination and configuration path are required.',
+    );
+  }
   final config = jsonEncode({
     // The Android process can outlive its Flutter engine. Reclaim only this
     // database's previous native core when the Dart handle was lost.
     'replace_existing': true,
     'username': username,
-    'muninn': muninnAddr,
+    'muninn': AppConfig.normalizeMuninnAddr(muninnAddr),
+    // The setup screen selects one directory, including after a server change.
+    'muninn_servers': <String>[],
     'chunk_ttl': chunkTtl,
-    'muninn_servers': ?muninnServers,
-    'muninn_ice': ?muninnIce,
-    'rns_config': ?rnsConfig,
+    'rns_config': rnsConfig,
   }).toNativeUtf8();
   final db = dbPath.toNativeUtf8();
   try {
@@ -376,17 +377,13 @@ Future<int> messengerCreateAsync(
   String muninnAddr,
   String dbPath,
   String chunkTtl, {
-  List<String>? muninnServers,
-  Map<String, dynamic>? muninnIce,
-  String? rnsConfig,
+  required String rnsConfig,
 }) => Isolate.run(
   () => messengerCreate(
     username,
     muninnAddr,
     dbPath,
     chunkTtl,
-    muninnServers: muninnServers,
-    muninnIce: muninnIce,
     rnsConfig: rnsConfig,
   ),
 );

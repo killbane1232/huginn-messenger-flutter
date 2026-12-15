@@ -74,7 +74,17 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      HuginnApp(service: service, openSettings: () async => store),
+      HuginnApp(
+        service: service,
+        openSettings: () async => store,
+        // Widget tests run without a desktop notification server or D-Bus.
+        initializeNotifications:
+            ({
+              required onNotificationTap,
+              required onUpdateTap,
+              required requestPermission,
+            }) async => null,
+      ),
     );
     await tester.pumpAndSettle();
   }

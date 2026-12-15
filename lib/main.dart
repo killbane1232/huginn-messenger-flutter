@@ -71,10 +71,17 @@ class HuginnApp extends StatefulWidget {
     super.key,
     this.service,
     this.openSettings = RnsSettingsStore.open,
+    this.initializeNotifications = NotificationService.init,
   });
 
   final MessengerService? service;
   final Future<RnsSettingsStore> Function() openSettings;
+  final Future<String?> Function({
+    required void Function(String) onNotificationTap,
+    required void Function() onUpdateTap,
+    required bool requestPermission,
+  })
+  initializeNotifications;
 
   @override
   State<HuginnApp> createState() => _HuginnAppState();
@@ -363,7 +370,7 @@ class _HuginnAppState extends State<HuginnApp> {
     }
 
     try {
-      final initialization = NotificationService.init(
+      final initialization = widget.initializeNotifications(
         onNotificationTap: _handleNotificationTap,
         onUpdateTap: _handleUpdateNotificationTap,
         requestPermission: await PlatformService.hasActivity(),

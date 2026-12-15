@@ -531,6 +531,7 @@ class FirstLoginScreen extends StatefulWidget {
 class _FirstLoginScreenState extends State<FirstLoginScreen> {
   final _loginCtrl = TextEditingController();
   bool _busy = false;
+  bool _retryConnection = false;
   String? _error;
 
   @override
@@ -539,14 +540,19 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
     super.dispose();
   }
 
+  String _t(String en, String ru) =>
+      widget.service.appearanceSettings.text(en, ru);
+
   Future<void> _saveLogin() async {
+    if (_busy) return;
     final login = _loginCtrl.text.trim();
-    if (login.isEmpty) {
-      setState(() => _error = 'Enter a login');
-      return;
-    }
-    if (_needsLoginSetup(login)) {
-      setState(() => _error = 'Login cannot be a UUID');
+    if (login.isEmpty || _needsLoginSetup(login)) {
+      setState(() {
+        _retryConnection = false;
+        _error = login.isEmpty
+            ? _t('Enter a login', 'Введите логин')
+            : _t('Login cannot be a UUID', 'Логин не может быть UUID');
+      });
       return;
     }
 
@@ -554,14 +560,28 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
       _busy = true;
       _error = null;
     });
-    final ok = await widget.service.setUsername(login);
+    bool ok;
+    try {
+      ok = await widget.service.setUsername(login);
+    } catch (_) {
+      ok = false;
+    }
     if (!mounted) return;
     if (ok) {
       widget.onComplete();
     } else {
       setState(() {
         _busy = false;
-        _error = 'Failed to save login';
+        _retryConnection = !widget.service.isReady;
+        _error = _retryConnection
+            ? _t(
+                'Could not reconnect. Your login is still in the field.',
+                'Не удалось подключиться. Логин остался в поле.',
+              )
+            : _t(
+                'Could not save your login. Try again.',
+                'Не удалось сохранить логин. Повторите попытку.',
+              );
       });
     }
   }
@@ -635,6 +655,7 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
                       prefixIcon: const Icon(Icons.person_outline),
                       border: const OutlineInputBorder(),
                       errorText: _error,
+                      errorMaxLines: 3,
                     ),
                     onSubmitted: (_) => _saveLogin(),
                   ),
@@ -643,7 +664,14 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
                     width: double.infinity,
                     child: FilledButton(
                       onPressed: _busy ? null : _saveLogin,
-                      child: const Text('Continue'),
+                      child: Text(
+                        _retryConnection
+                            ? _t(
+                                'Reconnect and retry',
+                                'Подключиться и повторить',
+                              )
+                            : _t('Continue', 'Продолжить'),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -3564,6 +3592,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late String _messageChunkTtl;
   bool _saving = false;
   _SettingsSection? _section;
+  _SettingsSection? _failedSave;
+  bool _retryConnection = false;
   UpdateCheck? _updateCheck;
   AppUpdatesController? _updates;
   String _t(String en, String ru) =>
@@ -3580,6 +3610,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _loadProfile() {
+    _failedSave = null;
     final c = widget.service.config;
     _uCtrl = TextEditingController(text: c.username);
     _messageChunkTtl = c.chunkTtl;
@@ -3798,40 +3829,76 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _save() async {
-    final current = widget.service.config;
-    final updated = AppConfig(
-      username: _section == _SettingsSection.profile
-          ? _uCtrl.text.trim()
-          : current.username,
-      muninnAddr: current.muninnAddr,
-      chunkTtl: _section == _SettingsSection.storage
-          ? _messageChunkTtl
-          : current.chunkTtl,
-      dbPath: current.dbPath,
-      rnsConfig: current.rnsConfig,
-    );
+    if (_saving) return;
+    final section = _section;
     setState(() => _saving = true);
+    bool ok;
     try {
-      final ok = await widget.service.saveRnsConfig(updated);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            ok
-                ? _t('Saved', 'Сохранено')
-                : _t('Failed to save', 'Не удалось сохранить'),
+      final current = widget.service.config;
+      final updated = AppConfig(
+        username: section == _SettingsSection.profile
+            ? _uCtrl.text.trim()
+            : current.username,
+        muninnAddr: current.muninnAddr,
+        chunkTtl: section == _SettingsSection.storage
+            ? _messageChunkTtl
+            : current.chunkTtl,
+        dbPath: current.dbPath,
+        rnsConfig: current.rnsConfig,
+      );
+      ok = await widget.service.saveRnsConfig(updated);
+    } catch (_) {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      _failedSave = ok ? null : section;
+      _retryConnection = !ok && !widget.service.isReady;
+    });
+    if (ok) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(_t('Saved', 'Сохранено'))));
+    }
+  }
+
+  Widget _saveButton(_SettingsSection section) {
+    final retry = _failedSave == section;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (retry)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              _retryConnection
+                  ? _t(
+                      'Could not reconnect. Your changes are still in the form.',
+                      'Не удалось подключиться. Изменения остались в форме.',
+                    )
+                  : _t(
+                      'Could not save. Try again.',
+                      'Не удалось сохранить. Повторите попытку.',
+                    ),
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        FilledButton.icon(
+          onPressed: _saving ? null : _save,
+          icon: Icon(retry ? Icons.refresh : Icons.save_outlined),
+          label: Text(
+            _saving
+                ? _t('Saving…', 'Сохранение…')
+                : retry && _retryConnection
+                ? _t('Reconnect and retry', 'Подключиться и повторить')
+                : retry
+                ? _t('Retry', 'Повторить')
+                : _t('Save', 'Сохранить'),
           ),
         ),
-      );
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(_t('Failed to save', 'Не удалось сохранить'))),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
+      ],
+    );
   }
 
   String _sectionTitle(_SettingsSection section) => switch (section) {
@@ -3997,6 +4064,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               TextField(
                 key: ObjectKey(_uCtrl),
                 controller: _uCtrl,
+                enabled: !_saving,
                 decoration: const InputDecoration(
                   labelText: 'Username',
                   border: OutlineInputBorder(),
@@ -4045,15 +4113,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
               const SizedBox(height: 24),
-              FilledButton.icon(
-                onPressed: _saving ? null : _save,
-                icon: const Icon(Icons.save_outlined),
-                label: Text(
-                  _saving
-                      ? _t('Saving…', 'Сохранение…')
-                      : _t('Save', 'Сохранить'),
-                ),
-              ),
+              _saveButton(section),
             ],
             if (section == _SettingsSection.connection) ...[
               ListTile(
@@ -4128,18 +4188,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: Text(_t('1 month', '1 месяц')),
                   ),
                 ],
-                onChanged: (v) => setState(() => _messageChunkTtl = v!),
+                onChanged: _saving
+                    ? null
+                    : (v) => setState(() => _messageChunkTtl = v!),
               ),
               const SizedBox(height: 24),
-              FilledButton.icon(
-                onPressed: _saving ? null : _save,
-                icon: const Icon(Icons.save_outlined),
-                label: Text(
-                  _saving
-                      ? _t('Saving…', 'Сохранение…')
-                      : _t('Save', 'Сохранить'),
-                ),
-              ),
+              _saveButton(section),
             ],
             if (section == _SettingsSection.appearance)
               AppearanceSettingsPanel(

@@ -406,27 +406,46 @@ class MessengerService {
     }
     return runConnectionChange(() async {
       final saved = config;
-      final auto = _useAutoInterface;
       await stopCore();
-      return init(
+      return _startSavedCore(saved);
+    });
+  }
+
+  /// Called only from inside a connection change. Re-entering the public
+  /// recovery queue from a save would wait on the save itself.
+  Future<bool> _startSavedCore(AppConfig saved) async {
+    if (!saved.hasRnsConnection || saved.username.trim().isEmpty) return false;
+    try {
+      return await init(
         username: saved.username,
         muninnAddr: saved.muninnAddr,
+        dbPath: _dbPath ?? saved.dbPath,
         chunkTtl: saved.chunkTtl,
-        dbPath: _dbPath,
         rnsConfig: saved.rnsConfig,
-        useAutoInterface: auto,
+        useAutoInterface: _useAutoInterface,
       );
-    });
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<bool> saveRnsConfig(AppConfig updated) =>
       runConnectionChange(() => _saveRnsConfig(updated));
 
   Future<bool> _saveRnsConfig(AppConfig updated) async {
-    if (!isReady ||
-        !updated.hasRnsConnection ||
-        updated.username.trim().isEmpty) {
+    if (!updated.hasRnsConnection || updated.username.trim().isEmpty) {
       return false;
+    }
+    // A previous attempt may already have committed SQLite before startup
+    // failed. Reopen that database before deciding whether another write is
+    // needed. A user can also change the form while the core is stopped.
+    if (!isReady && (!await _startSavedCore(config) || !isReady)) return false;
+    final active = config;
+    if (active.username == updated.username &&
+        active.chunkTtl == updated.chunkTtl &&
+        active.muninnAddr == updated.muninnAddr &&
+        active.rnsConfig == updated.rnsConfig) {
+      return true;
     }
     final result = bridge.messengerSaveConfig(
       _handle,
@@ -435,13 +454,7 @@ class MessengerService {
     if (!result.contains('"ok"')) return false;
     _config = updated;
     await stopCore();
-    return init(
-      username: updated.username,
-      muninnAddr: updated.muninnAddr,
-      dbPath: _dbPath,
-      chunkTtl: updated.chunkTtl,
-      rnsConfig: updated.rnsConfig,
-    );
+    return _startSavedCore(updated);
   }
 
   Future<String> _defaultDbPath() async {
@@ -1024,18 +1037,18 @@ class MessengerService {
     }
   }
 
-  Future<bool> setUsername(String username) async {
-    if (_handle <= 0 || _dbPath == null) return false;
-    _loadConfig();
-    final newConfig = AppConfig(
-      username: username,
-      muninnAddr: _config.muninnAddr,
-      chunkTtl: _config.chunkTtl,
-      dbPath: _config.dbPath,
-      rnsConfig: _config.rnsConfig,
+  Future<bool> setUsername(String username) => runConnectionChange(() {
+    final current = config;
+    return _saveRnsConfig(
+      AppConfig(
+        username: username,
+        muninnAddr: current.muninnAddr,
+        chunkTtl: current.chunkTtl,
+        dbPath: current.dbPath,
+        rnsConfig: current.rnsConfig,
+      ),
     );
-    return saveRnsConfig(newConfig);
-  }
+  });
 
   bool _recreate(String username) {
     if (_handle <= 0 || _dbPath == null || username.isEmpty) return false;

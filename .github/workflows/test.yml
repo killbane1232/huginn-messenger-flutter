@@ -62,6 +62,19 @@ jobs:
               test/offline_recipient_native_test.dart test/inline_keyboard_native_test.dart \
               test/file_storage_native_test.dart test/history_page_test.dart \
               test/delivery_status_native_test.dart test/inbox_native_test.dart test/config_retry_test.dart
+      - name: Check out the pinned Muninn for the local RNS test
+        uses: actions/checkout@v4
+        with:
+          repository: killbane1232/muninn
+          ref: 452e86e4508f7e0512970abbb531670530050a15
+          path: build/muninn-source
+          persist-credentials: false
+      - name: Connect over local RNS and reopen the same identity
+        run: |
+          go -C build/muninn-source build -mod=readonly -o "$RUNNER_TEMP/muninn-rns" .
+          HUGINN_RNS_MUNINN="$RUNNER_TEMP/muninn-rns" \
+          HUGINN_LIBRARY_PATH="$PWD/macos/Frameworks/huginn_messenger.framework/huginn_messenger" \
+            flutter test test/rns_native_test.dart --plain-name 'Go RNS FFI connects'
       - name: Verify upgrade from production v1.0.9
         env:
           GH_TOKEN: ${{ github.token }}

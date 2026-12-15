@@ -91,6 +91,13 @@ class _FakeMessengerService extends MessengerService {
   void refreshPeers() => peerEvents.add(peerList);
 
   @override
+  Future<HistoryPage> getHistoryPage(
+    String peerId, {
+    int limit = 64,
+    String? before,
+  }) async => HistoryPage(await getMessagesPaginated(peerId, limit: limit));
+
+  @override
   Future<List<ChatMessage>> getMessagesPaginated(
     String peerId, {
     int limit = 64,

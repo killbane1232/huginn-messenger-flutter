@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/peer.dart';
 import '../models/peer_link.dart';
 import '../models/chat_message.dart';
+import '../models/history_page.dart';
 import '../models/config.dart';
 import '../models/app_event.dart';
 import '../models/group_chat.dart';
@@ -621,52 +622,52 @@ class MessengerService {
         .toList();
   }
 
-  Future<List<ChatMessage>> getMessages(String peerId) async {
-    if (_handle <= 0) return [];
-    final json = bridge.messengerGetMessages(_handle, peerId);
-    if (json.isEmpty) return [];
-    try {
-      final messages = (jsonDecode(json) as List)
-          .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
-          .where((message) => !message.isHidden)
-          .toList();
-      _rememberFilePaths(messages, history: true);
-      return messages;
-    } catch (_) {
-      return [];
-    }
+  Future<HistoryPage> getHistoryPage(
+    String chatId, {
+    int limit = 64,
+    String? before,
+  }) async {
+    final handle = _handle;
+    if (handle <= 0) throw const HistoryReadException();
+    final page = await bridge.messengerGetHistoryPage(
+      handle,
+      chatId,
+      limit: limit,
+      before: before,
+    );
+    if (handle != _handle) throw const HistoryReadException();
+    _rememberFilePaths(page.messages, history: true);
+    return page;
   }
 
+  Future<List<ChatMessage>> getMessages(String peerId) async {
+    if (_handle <= 0) throw const HistoryReadException();
+    final messages = HistoryPage.decodeList(
+      bridge.messengerGetMessages(_handle, peerId),
+    );
+    _rememberFilePaths(messages, history: true);
+    return messages;
+  }
+
+  /// Retained for clients using the old API. Interactive history uses cursors.
   Future<List<ChatMessage>> getMessagesPaginated(
     String peerId, {
     int limit = 64,
     int offset = 0,
   }) async {
-    if (_handle <= 0) return [];
-    final json = bridge.messengerGetMessagesPaginated(
-      _handle,
-      peerId,
-      limit,
-      offset,
+    if (_handle <= 0) throw const HistoryReadException();
+    final list = HistoryPage.decodeList(
+      bridge.messengerGetMessagesPaginated(_handle, peerId, limit, offset),
     );
-    if (json.isEmpty) return [];
-    try {
-      final list = (jsonDecode(json) as List)
-          .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
-          .where((message) => !message.isHidden)
-          .toList();
-      _rememberFilePaths(list, history: true);
-      if (offset == 0) {
-        if (list.isEmpty) {
-          forgetMessagePreview(peerId);
-        } else {
-          rememberMessagePreview(peerId, list.first);
-        }
+    _rememberFilePaths(list, history: true);
+    if (offset == 0) {
+      if (list.isEmpty) {
+        forgetMessagePreview(peerId);
+      } else {
+        rememberMessagePreview(peerId, list.first);
       }
-      return list.reversed.toList();
-    } catch (_) {
-      return [];
     }
+    return list.reversed.toList();
   }
 
   /// Keep the established text contract: true when the draft was saved to

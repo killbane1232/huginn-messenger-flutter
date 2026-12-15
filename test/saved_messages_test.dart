@@ -23,11 +23,11 @@ class _Messenger extends MessengerService {
   @override
   Stream<AppEvent> get events => updates.stream;
   @override
-  Future<List<ChatMessage>> getMessagesPaginated(
+  Future<HistoryPage> getHistoryPage(
     String peerId, {
     int limit = 64,
-    int offset = 0,
-  }) async => history[peerId] ?? [];
+    String? before,
+  }) async => HistoryPage(history[peerId] ?? []);
   @override
   bool sendMessage(
     String to,

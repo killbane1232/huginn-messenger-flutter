@@ -909,10 +909,13 @@ class _HomeScreenState extends State<_AccountHome> {
       if (!_loadedMessagePreviews.add(peerId) && !refresh) continue;
       final version = _previewVersions[peerId] ?? 0;
       final previous = _lastMessages[peerId];
-      final messages = await widget.service.getMessagesPaginated(
-        peerId,
-        limit: 1,
-      );
+      final List<ChatMessage> messages;
+      try {
+        messages = await widget.service.getMessagesPaginated(peerId, limit: 1);
+      } catch (_) {
+        _loadedMessagePreviews.remove(peerId);
+        continue;
+      }
       if (!mounted || !_sameAccount) return;
       if ((_previewVersions[peerId] ?? 0) != version) continue;
       if (messages.isNotEmpty) {
@@ -1773,7 +1776,11 @@ class ChatScreen extends StatelessWidget {
       final draft = service.chatDraft(peerId);
       // A different chat or account must start with new history, selection,
       // undo stack, focus and outstanding callbacks.
-      return _ChatView(key: ObjectKey(draft), screen: this, draft: draft);
+      return _ChatView(
+        key: ValueKey((service.account.value, draft)),
+        screen: this,
+        draft: draft,
+      );
     },
   );
 }
@@ -1802,8 +1809,10 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
   final _pendingMessageEdits = <String, ChatMessage>{};
   bool _loading = true;
   bool _loadingMore = false;
-  bool _allLoaded = false;
-  int _loadedOlderCount = 0;
+  bool _historyReady = false;
+  bool _historyError = false;
+  String? _nextCursor;
+  late final Object _account = widget.service.account.value;
   static const int _pageSize = 64;
   StreamSubscription<AppEvent>? _eventSub;
   List<DraftFile> get _attachedFiles => _draft.files;
@@ -1858,7 +1867,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _draft.addListener(_draftChanged);
     unawaited(_draft.checkFiles(opening: true));
-    _loadInitial();
+    _loadHistory();
     _eventSub = widget.service.events.listen(_onEvent);
     _scrollCtrl.addListener(_onScroll);
   }
@@ -1897,7 +1906,9 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final foreground =
         lifecycle == null || lifecycle == AppLifecycleState.resumed;
-    if (foreground && (ModalRoute.isCurrentOf(context) ?? true)) {
+    if (_historyReady &&
+        foreground &&
+        (ModalRoute.isCurrentOf(context) ?? true)) {
       widget.service.activeChat.show(this, widget.peerId);
     } else {
       widget.service.activeChat.hide(this);
@@ -1905,7 +1916,11 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
   }
 
   void _markReadIfVisible() {
-    if (!mounted || _loading) return;
+    if (!mounted ||
+        !_historyReady ||
+        _account != widget.service.account.value) {
+      return;
+    }
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
@@ -2516,8 +2531,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     }
     setState(() {
       _msgs.add(message);
-      _loadedOlderCount++;
-      _msgs.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      _msgs.sort(ChatMessage.compareHistory);
     });
     _scrollToBottom();
   }
@@ -2526,33 +2540,36 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       _deletedMessageIds.add(msgId);
-      final previousCount = _msgs.length;
       _msgs.removeWhere((message) => message.msgId == msgId);
-      _loadedOlderCount -= previousCount - _msgs.length;
       if (_replyingTo?.msgId == msgId) _draft.reply = null;
     });
   }
 
   Future<void> _appendLegacyEventIfCurrent(ChatMessage eventMessage) async {
     if (eventMessage.msgId.isEmpty) return;
-    final latest = await widget.service.getMessagesPaginated(
-      widget.peerId,
-      limit: _pageSize,
-      offset: 0,
-    );
-    if (!mounted) return;
-    final matching = latest.where(
-      (message) => message.msgId == eventMessage.msgId,
-    );
-    if (matching.isNotEmpty) _appendMessage(matching.first);
+    final session = _account;
+    try {
+      final page = await widget.service.getHistoryPage(
+        widget.peerId,
+        limit: _pageSize,
+      );
+      if (!mounted || session != widget.service.account.value) return;
+      final matching = page.messages.where(
+        (m) => m.msgId == eventMessage.msgId,
+      );
+      if (matching.isNotEmpty) _appendMessage(matching.first);
+    } catch (_) {
+      // This is a best-effort match for an event without a chat ID. Never
+      // append it to the wrong conversation or advance the history cursor.
+    }
   }
 
   void _onScroll() {
     if (_scrollCtrl.position.extentAfter <= 100 &&
+        !_historyError &&
         !_loadingMore &&
-        !_allLoaded &&
-        _msgs.isNotEmpty) {
-      _loadMore();
+        _nextCursor != null) {
+      _loadHistory();
     }
   }
 
@@ -2577,47 +2594,62 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
       }
     }
     _pendingMessageEdits.clear();
-    _msgs = [...legacy, ...byId.values]
-      ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    _msgs = [...legacy, ...byId.values]..sort(ChatMessage.compareHistory);
   }
 
-  Future<void> _loadInitial() async {
-    setState(() => _loading = true);
-    final msgs = await widget.service.getMessagesPaginated(
-      widget.peerId,
-      limit: _pageSize,
-      offset: 0,
-    );
-    if (!mounted) return;
+  Future<void> _loadHistory() async {
+    final session = _account;
+    final cursor = _nextCursor;
     setState(() {
-      _mergeHistory(msgs);
-      _loadedOlderCount = _msgs.length;
-      _allLoaded = msgs.length < _pageSize;
-      _loading = false;
+      _historyError = false;
+      _loading = !_historyReady;
+      _loadingMore = _historyReady;
     });
+    final HistoryPage page;
+    try {
+      page = await widget.service.getHistoryPage(
+        widget.peerId,
+        limit: _pageSize,
+        before: cursor,
+      );
+    } catch (_) {
+      if (!mounted || session != widget.service.account.value) return;
+      setState(() {
+        _historyError = true;
+        _loading = _loadingMore = false;
+      });
+      return;
+    }
+    if (!mounted || session != widget.service.account.value) return;
+    setState(() {
+      _mergeHistory(page.messages);
+      _nextCursor = page.nextCursor;
+      _historyReady = true;
+      _loading = _loadingMore = false;
+    });
+    // The reversed list grows at the far end, preserving the visible offset.
+    _updateChatVisibility();
     _markReadIfVisible();
-    // The reversed list starts at the newest message on its first layout.
   }
 
-  Future<void> _loadMore() async {
-    if (_loadingMore || _allLoaded) return;
-    setState(() => _loadingMore = true);
-    final olderMsgs = await widget.service.getMessagesPaginated(
-      widget.peerId,
-      limit: _pageSize,
-      offset: _loadedOlderCount,
-    );
-    if (!mounted) return;
-    setState(() {
-      _mergeHistory(olderMsgs);
-      _loadedOlderCount = _msgs.length;
-      if (olderMsgs.length < _pageSize) {
-        _allLoaded = true;
-      }
-      _loadingMore = false;
-    });
-    // Older rows extend the far end of the reversed list, preserving the offset.
-  }
+  Widget _historyRetry() => Padding(
+    padding: const EdgeInsets.all(8),
+    child: Row(
+      children: [
+        const Icon(Icons.error_outline),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            _t('Could not load messages', 'Не удалось загрузить сообщения'),
+          ),
+        ),
+        TextButton(
+          onPressed: _loadHistory,
+          child: Text(_t('Retry', 'Повторить')),
+        ),
+      ],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -2685,11 +2717,14 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         top: false,
         child: Column(
           children: [
+            if (_historyError) _historyRetry(),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : _msgs.isEmpty
-                  ? _emptyChat(theme)
+                  ? _historyError
+                        ? const SizedBox.shrink()
+                        : _emptyChat(theme)
                   : ListView.builder(
                       controller: _scrollCtrl,
                       // Anchor the latest message to the composer, including

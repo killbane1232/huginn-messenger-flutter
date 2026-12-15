@@ -47,11 +47,11 @@ class _Messenger extends MessengerService {
   );
 
   @override
-  Future<List<ChatMessage>> getMessagesPaginated(
+  Future<HistoryPage> getHistoryPage(
     String peerId, {
     int limit = 64,
-    int offset = 0,
-  }) async => [sample(peerId)];
+    String? before,
+  }) async => HistoryPage([sample(peerId)]);
 
   @override
   Future<String?> localFilePath(FileMeta file, {StoredFile? stored}) async =>

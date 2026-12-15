@@ -10,7 +10,7 @@ class _Messenger extends MessengerService {
   final updates = StreamController<AppEvent>.broadcast();
   List<ChatMessage> messages = [];
   Completer<List<ChatMessage>>? older;
-  final offsets = <int>[];
+  final cursors = <String?>[];
 
   @override
   String get currentUsername => 'me';
@@ -19,13 +19,18 @@ class _Messenger extends MessengerService {
   Stream<AppEvent> get events => updates.stream;
 
   @override
-  Future<List<ChatMessage>> getMessagesPaginated(
+  Future<HistoryPage> getHistoryPage(
     String peerId, {
     int limit = 64,
-    int offset = 0,
+    String? before,
   }) async {
-    offsets.add(offset);
-    return offset == 0 ? List.of(messages) : await older!.future;
+    cursors.add(before);
+    if (before != null) return HistoryPage(await older!.future);
+    final page = List.of(messages);
+    return HistoryPage(
+      page,
+      nextCursor: page.length == limit ? 'opaque-token' : null,
+    );
   }
 
   @override
@@ -148,7 +153,7 @@ void main() {
     final list = tester.widget<ListView>(find.byType(ListView));
     list.controller!.jumpTo(list.controller!.position.maxScrollExtent);
     await tester.pump();
-    expect(service.offsets, [0, 64]);
+    expect(service.cursors, [null, 'opaque-token']);
     expect(find.text('20 ноября'), findsOneWidget);
     service.older!.complete([
       message('Previous day', DateTime(year, 11, 19, 23, 59)),
@@ -161,7 +166,7 @@ void main() {
     expect(find.text('20 ноября'), findsOneWidget);
     expect(find.byType(ChatDateSeparator), findsNWidgets(2));
     expect(find.text('Recent 0'), findsOneWidget);
-    expect(service.offsets, [0, 64]);
+    expect(service.cursors, [null, 'opaque-token']);
     expect(tester.takeException(), isNull);
   });
 

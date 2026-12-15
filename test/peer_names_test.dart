@@ -40,21 +40,23 @@ class _Messenger extends MessengerService {
   }
 
   @override
-  Future<List<ChatMessage>> getMessagesPaginated(
+  Future<HistoryPage> getHistoryPage(
     String peerId, {
     int limit = 64,
-    int offset = 0,
-  }) async => withMessage
-      ? [
-          ChatMessage(
-            from: 'alice:key',
-            chatId: 'alice:key',
-            text: 'Original message',
-            msgId: 'original',
-            timestamp: DateTime(2026, 12, 9),
-          ),
-        ]
-      : [];
+    String? before,
+  }) async => HistoryPage(
+    withMessage
+        ? [
+            ChatMessage(
+              from: 'alice:key',
+              chatId: 'alice:key',
+              text: 'Original message',
+              msgId: 'original',
+              timestamp: DateTime(2026, 12, 9),
+            ),
+          ]
+        : [],
+  );
   @override
   bool sendMessage(
     String to,

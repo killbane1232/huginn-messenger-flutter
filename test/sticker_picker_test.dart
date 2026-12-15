@@ -17,11 +17,11 @@ class _Messenger extends MessengerService {
   bool sendSucceeds = true;
 
   @override
-  Future<List<ChatMessage>> getMessagesPaginated(
+  Future<HistoryPage> getHistoryPage(
     String peerId, {
     int limit = 64,
-    int offset = 0,
-  }) async => messages;
+    String? before,
+  }) async => HistoryPage(messages);
 
   @override
   bool sendMessage(

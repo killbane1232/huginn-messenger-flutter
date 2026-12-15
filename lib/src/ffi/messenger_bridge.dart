@@ -4,6 +4,7 @@ import 'dart:ffi';
 import 'dart:io';
 import 'package:ffi/ffi.dart';
 import '../models/config.dart';
+import '../models/history_page.dart';
 
 DynamicLibrary _load() {
   if (Platform.isIOS) {
@@ -234,6 +235,33 @@ String messengerDeleteChat(int handle, String chatId) {
     calloc.free(id);
   }
 }
+
+final _getHistoryPage = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
+  'messenger_get_history_page',
+);
+
+String _queryJson(_TwoStrDart query, int handle, Map<String, Object> input) {
+  final request = jsonEncode(input).toNativeUtf8();
+  try {
+    return _readAndFree(query(handle, request));
+  } finally {
+    calloc.free(request);
+  }
+}
+
+Future<HistoryPage> messengerGetHistoryPage(
+  int handle,
+  String chatId, {
+  required int limit,
+  String? before,
+}) => Isolate.run(() {
+  final response = _queryJson(_getHistoryPage, handle, {
+    'chat_id': chatId,
+    'limit': limit,
+    'before': ?before,
+  });
+  return HistoryPage.decode(response, before: before);
+});
 
 String messengerGetMessages(int handle, String peerId) {
   final p = peerId.toNativeUtf8();

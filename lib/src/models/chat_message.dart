@@ -11,6 +11,11 @@ class ChatMessage {
       (revision == other.revision &&
           revisionId.compareTo(other.revisionId) > 0);
 
+  static int compareHistory(ChatMessage a, ChatMessage b) {
+    final byTime = a.timestamp.compareTo(b.timestamp);
+    return byTime != 0 ? byTime : a.msgId.compareTo(b.msgId);
+  }
+
   bool shouldReplace(ChatMessage other) =>
       isNewerThan(other) ||
       (revision == other.revision &&

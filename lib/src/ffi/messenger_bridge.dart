@@ -512,6 +512,20 @@ void Function() messengerListenEvents(int handle, void Function() onWake) {
 void messengerWakeConnections(int handle) => _wakeConnections(handle);
 String messengerPendingNotifications(int handle) =>
     _readAndFree(_pendingNotifications(handle));
+final _ackNotifications = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
+  'messenger_ack_notifications',
+);
+
+Future<void> messengerAckNotifications(int handle, List<String> ids) =>
+    Isolate.run(() {
+      final response = _queryJson(_ackNotifications, handle, {
+        'message_ids': ids,
+      });
+      if (jsonDecode(response)['status'] != 'ok') {
+        throw StateError('Could not acknowledge notifications');
+      }
+    });
+
 String messengerAckNotification(int handle, String id) {
   final value = id.toNativeUtf8();
   try {

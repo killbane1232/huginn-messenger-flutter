@@ -1088,6 +1088,7 @@ class MessengerService {
   void markMessageUnread(ChatMessage message) {
     if (message.isHidden) return;
     if (message.chatId.isEmpty ||
+        wasMessageNotified(message.msgId) ||
         message.chatId == savedMessagesChatId ||
         message.from.isEmpty ||
         isOwnMessage(message) ||
@@ -1098,6 +1099,36 @@ class MessengerService {
     if (_cache.unreadChats.add(message.chatId)) {
       _cache.save();
       _eventCtrl.add(ChatReadStateChangedEvent(message.chatId));
+    }
+  }
+
+  Future<void> acknowledgeNotifications(List<String> ids) =>
+      bridge.messengerAckNotifications(_handle, ids);
+
+  /// Confirm only IDs read successfully on the visible route. They may be
+  /// behind a full page of deferred alerts, or already in a dispatcher snapshot.
+  Future<void> acknowledgeReadMessages(
+    String chatId,
+    Iterable<ChatMessage> messages,
+  ) async {
+    if (!isReady) return;
+    final ids = {
+      for (final m in messages)
+        if (!m.isHidden &&
+            !isOwnMessage(m) &&
+            m.msgId.isNotEmpty &&
+            (m.chatId.isEmpty || m.chatId == chatId))
+          m.msgId,
+    };
+    if (ids.isEmpty) return;
+    final generation = runtimeGeneration;
+    _rememberNotifications(ids);
+    try {
+      await acknowledgeNotifications(ids.toList());
+    } catch (_) {
+      // The next inbox drain can retry each persisted read ID without
+      // displaying it or restoring its unread badge.
+      if (runtimeGeneration == generation) onNotificationWake?.call();
     }
   }
 
@@ -1154,11 +1185,17 @@ class MessengerService {
   }
 
   bool markMessageForNotification(String key) {
-    final notified = _cache.notifiedMessages;
-    if (notified.contains(key)) return false;
-    notified.add(key);
-    if (notified.length > 256) notified.removeAt(0);
-    _cache.save();
+    if (wasMessageNotified(key)) return false;
+    _rememberNotifications([key]);
     return true;
+  }
+
+  void _rememberNotifications(Iterable<String> keys) {
+    final notified = _cache.notifiedMessages;
+    final additions = keys.where((key) => !notified.contains(key)).toList();
+    if (additions.isEmpty) return;
+    notified.addAll(additions);
+    if (notified.length > 256) notified.removeRange(0, notified.length - 256);
+    _cache.save();
   }
 }

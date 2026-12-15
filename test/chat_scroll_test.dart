@@ -11,6 +11,14 @@ class _Messenger extends MessengerService {
   Completer<List<ChatMessage>>? initial;
   Completer<List<ChatMessage>>? older;
   final cursors = <String?>[];
+  final confirmed = <String>[];
+  @override
+  Future<void> acknowledgeReadMessages(
+    String chatId,
+    Iterable<ChatMessage> messages,
+  ) async {
+    confirmed.addAll(messages.map((m) => m.msgId));
+  }
 
   @override
   Stream<AppEvent> get events => updates.stream;
@@ -107,6 +115,7 @@ void main() {
       expect(service.activeChat.chatId, isNull);
       expect(service.hasUnreadMessages('alice'), isTrue);
       expect(service.messagePreviews['alice'], same(message));
+      expect(service.confirmed, isEmpty);
       service.initial = null;
       await tester.tap(find.text('Retry'));
       await tester.pumpAndSettle();
@@ -164,6 +173,7 @@ void main() {
     expectLatestVisible(tester, 63);
     await tester.pumpAndSettle();
     expectLatestVisible(tester, 63);
+    expect(service.confirmed, List.generate(64, (i) => 'message-$i'));
     expect(service.cursors, [null]);
     expect(tester.takeException(), isNull);
   });

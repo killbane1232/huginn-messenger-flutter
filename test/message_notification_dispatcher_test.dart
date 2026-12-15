@@ -14,6 +14,8 @@ class InboxService extends MessengerService {
   final unread = <String>[];
   final read = <String>[];
   int generation = 1;
+  int pages = 0;
+  bool failAck = false;
   List<Peer> localPeers = [];
   @override
   bool get isReady => true;
@@ -30,7 +32,19 @@ class InboxService extends MessengerService {
   @override
   List<GroupChat> getGroups() => [];
   @override
-  List<ChatMessage> pendingNotifications() => pending.take(64).toList();
+  List<ChatMessage> pendingNotifications() {
+    pages++;
+    return pending.take(64).toList();
+  }
+
+  @override
+  Future<void> acknowledgeNotifications(List<String> ids) async {
+    if (failAck) throw StateError('test');
+    for (final id in ids) {
+      acknowledgeNotification(id);
+    }
+  }
+
   @override
   void acknowledgeNotification(String id) {
     acknowledged.add(id);
@@ -38,7 +52,8 @@ class InboxService extends MessengerService {
   }
 
   @override
-  bool wasMessageNotified(String key) => notified.contains(key);
+  bool wasMessageNotified(String key) =>
+      notified.contains(key) || super.wasMessageNotified(key);
   @override
   bool markMessageForNotification(String key) => notified.add(key);
   @override
@@ -207,6 +222,117 @@ void main() {
       expect(dismissed, ['group-id']);
       expect(shown, ['alice:key', 'other-group-id']);
       expect(service.pending, isEmpty);
+    },
+  );
+
+  test(
+    'a deferred alert cannot block consumption of a later opened chat',
+    () async {
+      final service = InboxService()
+        ..pending.addAll([message('first'), message('read', chatId: 'bob')]);
+      addTearDown(service.dispose);
+      final owner = Object();
+      var enabled = false;
+      final shown = <String>[];
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => enabled,
+              present:
+                  ({required chatId, required peerName, required text}) async {
+                    shown.add(chatId);
+                  },
+              dismiss: (_) async {},
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(Duration.zero);
+      service.activeChat.show(owner, 'bob');
+      await Future<void>.delayed(Duration.zero);
+      service.activeChat.hide(owner);
+      expect(service.acknowledged, ['read']);
+      expect(service.pending.single.msgId, 'first');
+      enabled = true;
+      dispatcher.wake();
+      await Future<void>.delayed(Duration.zero);
+      expect(shown, ['alice:key']);
+      expect(service.unread, ['alice:key']);
+      expect(service.pending, isEmpty);
+    },
+  );
+
+  test(
+    'visible IDs beyond a full disabled inbox page are acknowledged without spinning',
+    () async {
+      final seen = message('seen', chatId: 'group');
+      final unseen = message('newer', chatId: 'group');
+      final service = InboxService()
+        ..pending.addAll([
+          ...List.generate(64, (i) => message('other-$i')),
+          seen,
+          unseen,
+        ]);
+      addTearDown(service.dispose);
+      var enabled = false;
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => enabled,
+              present:
+                  ({
+                    required chatId,
+                    required peerName,
+                    required text,
+                  }) async {},
+              dismiss: (_) async {},
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(service.pages, 1);
+      await service.acknowledgeReadMessages('group', [
+        seen,
+        seen,
+        service.pending.first,
+      ]);
+      expect(service.acknowledged, ['seen']);
+      expect(service.pending, contains(unseen));
+      enabled = true;
+      dispatcher.wake();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(service.unread.where((id) => id == 'group'), hasLength(1));
+      expect(service.pending, isEmpty);
+    },
+  );
+
+  test(
+    'failed batch acknowledgement retries by ID without replaying the notification',
+    () async {
+      final seen = message('seen');
+      final service = InboxService()
+        ..pending.add(seen)
+        ..failAck = true;
+      addTearDown(service.dispose);
+      await service.acknowledgeReadMessages(seen.chatId, [seen]);
+      expect(service.pending, contains(seen));
+      final dispatcher =
+          MessageNotificationDispatcher(
+              service,
+              notificationsEnabled: () => true,
+              present:
+                  ({required chatId, required peerName, required text}) async {
+                    fail('read alert');
+                  },
+              dismiss: (_) async {},
+            )
+            ..start()
+            ..ready();
+      addTearDown(dispatcher.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.acknowledged, ['seen']);
+      expect(service.unread, isEmpty);
     },
   );
 

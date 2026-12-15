@@ -1807,6 +1807,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
   final _scrollCtrl = ScrollController(keepScrollOffset: false);
   List<ChatMessage> _msgs = [];
   final _pendingMessageEdits = <String, ChatMessage>{};
+  final _pendingReads = <String, ChatMessage>{};
   bool _loading = true;
   bool _loadingMore = false;
   bool _historyReady = false;
@@ -1925,6 +1926,13 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
     widget.service.markChatRead(widget.peerId);
+    if (_pendingReads.isNotEmpty) {
+      final messages = _pendingReads.values.toList();
+      _pendingReads.clear();
+      unawaited(
+        widget.service.acknowledgeReadMessages(widget.peerId, messages),
+      );
+    }
   }
 
   @override
@@ -2509,7 +2517,10 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         _deletedMessageIds.contains(message.msgId)) {
       return;
     }
-    _markReadIfVisible();
+    if (!edited) {
+      _pendingReads[message.msgId] = message;
+      _markReadIfVisible();
+    }
     final existing = message.msgId.isEmpty
         ? -1
         : _msgs.indexWhere((item) => item.msgId == message.msgId);
@@ -2540,6 +2551,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       _deletedMessageIds.add(msgId);
+      _pendingReads.remove(msgId);
       _msgs.removeWhere((message) => message.msgId == msgId);
       if (_replyingTo?.msgId == msgId) _draft.reply = null;
     });
@@ -2623,6 +2635,11 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     if (!mounted || session != widget.service.account.value) return;
     setState(() {
       _mergeHistory(page.messages);
+      for (final message in page.messages) {
+        if (!_deletedMessageIds.contains(message.msgId)) {
+          _pendingReads[message.msgId] = message;
+        }
+      }
       _nextCursor = page.nextCursor;
       _historyReady = true;
       _loading = _loadingMore = false;

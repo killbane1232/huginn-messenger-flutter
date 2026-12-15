@@ -23,54 +23,87 @@ class FrontendDatabase implements StickerStore {
     'assets/migrations/002_frontend_cache.sql',
   ];
 
-  final String? _configuredPath;
-  Future<String>? _initializing;
+  // Every connection runs in its own short-lived worker. Queue operations
+  // before spawning the worker, across all owners of the same SQLite file.
+  // This includes reads so a later read observes earlier queued writes.
+  static final _pending = <String, Future<void>>{};
 
-  Future<String> _path() async =>
-      _configuredPath ??
-      '${(await getApplicationSupportDirectory()).path}/frontend.sqlite';
+  static Future<T> _enqueue<T>(String path, Future<T> Function() operation) {
+    final previous = _pending[path] ?? Future<void>.value();
+    final result = previous.then((_) => operation());
+    late final Future<void> tail;
+    void release() {
+      if (identical(_pending[path], tail)) _pending.remove(path);
+    }
 
-  Future<void> initialize() async {
-    await _initializedPath();
+    // Only the queue consumes the failure. The original caller gets it, and
+    // the next request can retry without waiting on a failed future.
+    tail = result.then<void>(
+      (_) => release(),
+      onError: (Object _, StackTrace _) => release(),
+    );
+    _pending[path] = tail;
+    return result;
   }
 
-  Future<String> _initializedPath() => _initializing ??= _initialize();
+  final String? _configuredPath;
+  bool _initialized = false;
+  Future<String>? _defaultPath;
 
-  Future<String> _initialize() async {
+  Future<String> _path() async {
     try {
-      final path = await _path();
-      final migrations = await Future.wait(
-        _migrations.map(rootBundle.loadString),
-      );
-      final defaults = await rootBundle.loadString(
-        'assets/default_stickers.json',
-      );
-      await File(path).parent.create(recursive: true);
-      await Isolate.run(() => _migrate(path, migrations, defaults));
-      return path;
+      return '${(await getApplicationSupportDirectory()).path}/frontend.sqlite';
     } catch (_) {
-      _initializing = null;
+      _defaultPath = null;
       rethrow;
     }
   }
 
-  @override
-  Future<List<StickerCategory>> load() async {
-    final path = await _initializedPath();
-    return Isolate.run(() => _load(path));
+  // Reserve a position before loading assets. Even a cold write on one
+  // owner must precede the next read on another owner of the same file.
+  Future<T> _run<T>(Future<T> Function(String) operation) async {
+    final path = File(
+      _configuredPath ?? await (_defaultPath ??= _path()),
+    ).absolute.uri.normalizePath().toFilePath();
+    return _enqueue(path, () async {
+      if (!_initialized) {
+        await _initialize(path);
+        _initialized = true;
+      }
+      return operation(path);
+    });
+  }
+
+  Future<void> initialize() => _run((_) async {});
+
+  static Future<void> _initialize(String path) async {
+    final migrations = await Future.wait(
+      _migrations.map(rootBundle.loadString),
+    );
+    final defaults = await rootBundle.loadString(
+      'assets/default_stickers.json',
+    );
+    await File(path).parent.create(recursive: true);
+    await Isolate.run(() => _migrate(path, migrations, defaults));
   }
 
   @override
+  Future<List<StickerCategory>> load() =>
+      _run((path) => Isolate.run(() => _load(path)));
+
+  @override
   Future<void> save(List<StickerCategory> categories) async {
-    final path = await _initializedPath();
-    await Isolate.run(() {
-      final db = _open(path);
-      try {
-        _transaction(db, () => _replace(db, categories));
-      } finally {
-        db.close();
-      }
-    });
+    final snapshot = List<StickerCategory>.of(categories);
+    await _run(
+      (path) => Isolate.run(() {
+        final db = _open(path);
+        try {
+          _transaction(db, () => _replace(db, snapshot));
+        } finally {
+          db.close();
+        }
+      }),
+    );
   }
 
   static Database _open(String path) {
@@ -145,77 +178,122 @@ class FrontendDatabase implements StickerStore {
   static List<StickerCategory> _load(String path) {
     final db = _open(path);
     try {
-      return _readCategories(db);
+      // A category and its stickers are read with two SELECT statements.
+      // Keep them in one snapshot if another process updates the file.
+      return _transaction(db, () => _readCategories(db), readOnly: true);
     } finally {
       db.close();
     }
   }
 
-  /// Seed a new RNS endpoint with the existing account's UI data. One SQL
-  /// statement keeps the copy atomic. Retrying after a crash or a cancelled
-  /// search must never overwrite edits made under the new endpoint.
+  /// The original cache was scoped to endpoint and username. An endpoint
+  /// can be reused by a different signing key, even with the same username.
+  /// Let only the first account claim that legacy cache. Retrying migration
+  /// must never replace newer edits or lose data needed by older releases.
   Future<void> migrateCache(String previous, String current) async {
     if (previous == current) return;
-    final path = await _initializedPath();
-    await Isolate.run(() {
-      final db = _open(path);
-      try {
-        db.execute(
-          '''
-          INSERT INTO frontend_cache (scope, key, value)
-          SELECT ?, key, value FROM frontend_cache
-          WHERE scope = ? AND NOT EXISTS (
-            SELECT 1 FROM frontend_cache WHERE scope = ?
-          )
-        ''',
-          [current, previous, current],
-        );
-      } finally {
-        db.close();
-      }
-    });
+    await _run(
+      (path) => Isolate.run(() {
+        final db = _open(path);
+        try {
+          _transaction(db, () {
+            db.execute(
+              '''
+              INSERT OR IGNORE INTO frontend_cache (scope, key, value)
+              SELECT ?, 'account_owner', ? WHERE EXISTS (
+                SELECT 1 FROM frontend_cache WHERE scope = ?
+              )
+            ''',
+              ['legacy-owner:$previous', current, previous],
+            );
+            db.execute(
+              '''
+              INSERT INTO frontend_cache (scope, key, value)
+              SELECT ?, key, value FROM frontend_cache
+              WHERE scope = ?
+                AND EXISTS (
+                  SELECT 1 FROM frontend_cache
+                  WHERE scope = ? AND key = 'account_owner' AND value = ?
+                )
+                AND NOT EXISTS (SELECT 1 FROM frontend_cache WHERE scope = ?)
+            ''',
+              [current, previous, 'legacy-owner:$previous', current, current],
+            );
+          });
+        } finally {
+          db.close();
+        }
+      }),
+    );
   }
 
-  Future<Map<String, String>> readCache(String scope) async {
-    final path = await _initializedPath();
-    return Isolate.run(() {
+  Future<String?> readCacheEntry(String scope, String key) => _run(
+    (path) => Isolate.run(() {
       final db = _open(path);
       try {
-        return {
-          for (final row in db.select(
-            'SELECT key, value FROM frontend_cache WHERE scope = ?',
-            [scope],
-          ))
-            row['key'] as String: row['value'] as String,
-        };
+        return db.select(
+              'SELECT value FROM frontend_cache WHERE scope = ? AND key = ?',
+              [scope, key],
+            ).firstOrNull?['value']
+            as String?;
       } finally {
         db.close();
       }
-    });
+    }),
+  );
+
+  Future<Map<String, String>> readCache(String scope) async {
+    return _run(
+      (path) => Isolate.run(() {
+        final db = _open(path);
+        try {
+          return {
+            for (final row in db.select(
+              'SELECT key, value FROM frontend_cache WHERE scope = ?',
+              [scope],
+            ))
+              row['key'] as String: row['value'] as String,
+          };
+        } finally {
+          db.close();
+        }
+      }),
+    );
   }
 
   Future<void> writeCache(String scope, Map<String, String> values) async {
-    final path = await _initializedPath();
-    await Isolate.run(() {
-      final db = _open(path);
-      try {
-        _transaction(db, () {
-          final insert = db.prepare('''
+    final snapshot = Map<String, String>.of(values);
+    await _run(
+      (path) => Isolate.run(() {
+        final db = _open(path);
+        try {
+          _transaction(db, () {
+            final insert = db.prepare('''
             INSERT INTO frontend_cache (scope, key, value) VALUES (?, ?, ?)
             ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value
+            WHERE value <> excluded.value
           ''');
-          try {
-            for (final entry in values.entries) {
-              insert.execute([scope, entry.key, entry.value]);
+            final remove = db.prepare(
+              'DELETE FROM frontend_cache WHERE scope = ? AND key = ?',
+            );
+            try {
+              for (final entry in snapshot.entries) {
+                if (entry.key.startsWith('preview:') && entry.value == 'null') {
+                  remove.execute([scope, entry.key]);
+                } else {
+                  insert.execute([scope, entry.key, entry.value]);
+                }
+              }
+            } finally {
+              remove.close();
+              insert.close();
             }
-          } finally {
-            insert.close();
-          }
-        });
-      } finally {
-        db.close();
-      }
-    });
+          });
+        } finally {
+          db.close();
+        }
+      }),
+    );
   }
 
   static List<StickerCategory> _readCategories(Database db) {
@@ -315,11 +393,16 @@ class FrontendDatabase implements StickerStore {
     }
   }
 
-  static void _transaction(Database db, void Function() action) {
-    db.execute('BEGIN IMMEDIATE');
+  static T _transaction<T>(
+    Database db,
+    T Function() action, {
+    bool readOnly = false,
+  }) {
+    db.execute(readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
     try {
-      action();
+      final result = action();
       db.execute('COMMIT');
+      return result;
     } catch (_) {
       db.execute('ROLLBACK');
       rethrow;

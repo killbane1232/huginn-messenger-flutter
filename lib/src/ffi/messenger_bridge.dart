@@ -4,6 +4,8 @@ import 'dart:ffi';
 import 'dart:io';
 import 'package:ffi/ffi.dart';
 import '../models/config.dart';
+import '../models/history_page.dart';
+import '../models/chat_message.dart';
 
 DynamicLibrary _load() {
   if (Platform.isIOS) {
@@ -234,6 +236,47 @@ String messengerDeleteChat(int handle, String chatId) {
     calloc.free(id);
   }
 }
+
+final _getHistoryPage = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
+  'messenger_get_history_page',
+);
+
+String _queryJson(_TwoStrDart query, int handle, Map<String, Object> input) {
+  final request = jsonEncode(input).toNativeUtf8();
+  try {
+    return _readAndFree(query(handle, request));
+  } finally {
+    calloc.free(request);
+  }
+}
+
+Future<HistoryPage> messengerGetHistoryPage(
+  int handle,
+  String chatId, {
+  required int limit,
+  String? before,
+}) => Isolate.run(() {
+  final response = _queryJson(_getHistoryPage, handle, {
+    'chat_id': chatId,
+    'limit': limit,
+    'before': ?before,
+  });
+  return HistoryPage.decode(response, before: before);
+});
+
+final _getChatPreviews = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
+  'messenger_get_chat_previews',
+);
+
+Future<Map<String, ChatMessage>> messengerGetChatPreviews(
+  int handle,
+  Set<String> chatIds,
+) => Isolate.run(() {
+  final response = _queryJson(_getChatPreviews, handle, {
+    'chat_ids': chatIds.toList(),
+  });
+  return HistoryPage.decodePreviews(response, chatIds);
+});
 
 String messengerGetMessages(int handle, String peerId) {
   final p = peerId.toNativeUtf8();
@@ -484,6 +527,20 @@ void Function() messengerListenEvents(int handle, void Function() onWake) {
 void messengerWakeConnections(int handle) => _wakeConnections(handle);
 String messengerPendingNotifications(int handle) =>
     _readAndFree(_pendingNotifications(handle));
+final _ackNotifications = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
+  'messenger_ack_notifications',
+);
+
+Future<void> messengerAckNotifications(int handle, List<String> ids) =>
+    Isolate.run(() {
+      final response = _queryJson(_ackNotifications, handle, {
+        'message_ids': ids,
+      });
+      if (jsonDecode(response)['status'] != 'ok') {
+        throw StateError('Could not acknowledge notifications');
+      }
+    });
+
 String messengerAckNotification(int handle, String id) {
   final value = id.toNativeUtf8();
   try {

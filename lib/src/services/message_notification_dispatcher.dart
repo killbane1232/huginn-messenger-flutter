@@ -87,6 +87,7 @@ class MessageNotificationDispatcher {
           return;
         }
         final messages = service.pendingNotifications();
+        var retained = 0;
         for (final message in messages) {
           if (service.runtimeGeneration != generation || _disposed) return;
           if (message.isHidden) {
@@ -105,7 +106,12 @@ class MessageNotificationDispatcher {
               service.acknowledgeNotification(message.msgId);
               continue;
             }
-            if (!_notificationsEnabled()) return;
+            if (!_notificationsEnabled()) {
+              // Keep this alert for a later permission grant, but continue to
+              // consume read entries further down the same SQLite page.
+              retained++;
+              continue;
+            }
             var name = message.from.split(':').first;
             for (final group in service.getGroups()) {
               if (group.uid == chatId) name = group.name;
@@ -137,7 +143,11 @@ class MessageNotificationDispatcher {
           }
           service.acknowledgeNotification(message.msgId);
         }
-        if (messages.length == 64) _pending = true;
+        // Advance only after making progress. A full page of retained
+        // notifications must not spin while permissions are disabled.
+        if (messages.length == 64 && retained < messages.length) {
+          _pending = true;
+        }
         if (_pending) await Future<void>.delayed(Duration.zero);
       }
     } catch (error, stack) {

@@ -10,20 +10,34 @@ class _Messenger extends MessengerService {
   List<ChatMessage> messages = [];
   Completer<List<ChatMessage>>? initial;
   Completer<List<ChatMessage>>? older;
-  final offsets = <int>[];
+  final cursors = <String?>[];
+  final confirmed = <String>[];
+  @override
+  Future<void> acknowledgeReadMessages(
+    String chatId,
+    Iterable<ChatMessage> messages,
+  ) async {
+    confirmed.addAll(messages.map((m) => m.msgId));
+  }
 
   @override
   Stream<AppEvent> get events => updates.stream;
 
   @override
-  Future<List<ChatMessage>> getMessagesPaginated(
+  Future<HistoryPage> getHistoryPage(
     String peerId, {
     int limit = 64,
-    int offset = 0,
+    String? before,
   }) async {
-    offsets.add(offset);
-    if (offset == 0) return initial?.future ?? List.of(messages);
-    return older?.future ?? <ChatMessage>[];
+    cursors.add(before);
+    if (before != null) {
+      return HistoryPage(await older?.future ?? <ChatMessage>[]);
+    }
+    final page = await initial?.future ?? List.of(messages);
+    return HistoryPage(
+      page,
+      nextCursor: page.length == limit ? 'opaque-token' : null,
+    );
   }
 
   @override
@@ -85,6 +99,68 @@ void main() {
     expect(tester.getBottomRight(message(index)).dy, lessThan(viewport.bottom));
   }
 
+  testWidgets(
+    'initial read failure preserves unread and preview until retry succeeds',
+    (tester) async {
+      final message = _message(3);
+      service.markMessageUnread(message);
+      service.rememberMessagePreview('alice', message);
+      service.initial = Completer<List<ChatMessage>>();
+      await showChat(tester);
+      expect(service.activeChat.chatId, isNull);
+      service.initial!.completeError(StateError('private database details'));
+      await tester.pumpAndSettle();
+      expect(find.text('Could not load messages'), findsOneWidget);
+      expect(find.textContaining('private database'), findsNothing);
+      expect(service.activeChat.chatId, isNull);
+      expect(service.hasUnreadMessages('alice'), isTrue);
+      expect(service.messagePreviews['alice'], same(message));
+      expect(service.confirmed, isEmpty);
+      service.initial = null;
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(service.cursors, [null, null]);
+      expect(find.text('Retry'), findsNothing);
+      expect(service.activeChat.chatId, 'alice');
+      expect(service.hasUnreadMessages('alice'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'retry reuses the same cursor after a live insertion and failed older read',
+    (tester) async {
+      service.messages = List.generate(64, (index) => _message(index + 64));
+      service.older = Completer<List<ChatMessage>>();
+      await showChat(tester);
+      for (
+        var attempt = 0;
+        attempt < 6 && service.cursors.length == 1;
+        attempt++
+      ) {
+        position(tester).jumpTo(position(tester).maxScrollExtent);
+        await tester.pump();
+      }
+      expect(service.cursors, [null, 'opaque-token']);
+      service.older!.completeError(const HistoryReadException());
+      await tester.pumpAndSettle();
+      expect(find.text('Retry'), findsOneWidget);
+      service.updates.add(MessageEvent(_message(128)));
+      await tester.pumpAndSettle();
+      expectLatestVisible(tester, 128);
+      service.older = Completer<List<ChatMessage>>()
+        ..complete([_message(63), _message(64)]);
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(service.cursors, [null, 'opaque-token', 'opaque-token']);
+      expect(find.text('Retry'), findsNothing);
+      expectLatestVisible(tester, 128);
+      expect(
+        tester.widget<ListView>(find.byType(ListView)).semanticChildCount,
+        66,
+      );
+    },
+  );
+
   testWidgets('first history frame shows the latest variable-height message', (
     tester,
   ) async {
@@ -97,7 +173,8 @@ void main() {
     expectLatestVisible(tester, 63);
     await tester.pumpAndSettle();
     expectLatestVisible(tester, 63);
-    expect(service.offsets, [0]);
+    expect(service.confirmed, List.generate(64, (i) => 'message-$i'));
+    expect(service.cursors, [null]);
     expect(tester.takeException(), isNull);
   });
 
@@ -130,7 +207,7 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
     }
-    expect(service.offsets, [0, 0]);
+    expect(service.cursors, [null, null]);
     expect(tester.takeException(), isNull);
   });
 
@@ -170,7 +247,7 @@ void main() {
           await tester.pump();
           expectAnchored();
         }
-        expect(service.offsets, [0]);
+        expect(service.cursors, [null]);
       });
     }
   }
@@ -189,7 +266,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(position(tester).pixels, closeTo(oldOffset, 0.01));
       expect(message(63).hitTestable(), findsNothing);
-      expect(service.offsets, [0]);
+      expect(service.cursors, [null]);
       expect(tester.takeException(), isNull);
     },
   );
@@ -212,7 +289,7 @@ void main() {
     service.updates.add(MessageEvent(_message(65)));
     await tester.pumpAndSettle();
     expectLatestVisible(tester, 65);
-    expect(service.offsets, [0]);
+    expect(service.cursors, [null]);
     expect(tester.takeException(), isNull);
   });
 
@@ -229,7 +306,7 @@ void main() {
       maxIteration: 100,
     );
     await tester.pump();
-    expect(service.offsets, [0, 64]);
+    expect(service.cursors, [null, 'opaque-token']);
     final anchor = message(65);
     expect(anchor.hitTestable(), findsOneWidget);
     final before = tester.getTopLeft(anchor);
@@ -237,7 +314,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(anchor).dy, closeTo(before.dy, 0.01));
     expect(message(127).hitTestable(), findsNothing);
-    expect(service.offsets, [0, 64]);
+    expect(service.cursors, [null, 'opaque-token']);
     expect(tester.takeException(), isNull);
   });
 }

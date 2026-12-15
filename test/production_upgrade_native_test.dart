@@ -103,15 +103,17 @@ Future<void> _writePreviousRelease(String dbPath, File manifest) async {
       (jsonDecode(bridge.messengerGetMessages(handle, group)) as List).single
           as Map<String, dynamic>,
     );
-    final cache = FrontendCache(service.frontendDatabase);
-    await cache.open(FrontendCache.scopeFor(dbPath, id, login));
-    cache.previews[group] = message;
-    cache.notifiedMessages.add('release-notification');
-    cache.unreadChats.add(group);
-    cache.filePaths['release-file'] = 'release-path';
-    cache.save();
-    await cache.flush();
-    cache.dispose();
+    // Write the release's single JSON map explicitly. Its first read must
+    // migrate to per-chat rows even when the new client no longer writes it.
+    await service.frontendDatabase.writeCache(
+      FrontendCache.scopeFor(dbPath, id, login),
+      {
+        'previews': jsonEncode({group: message.toJson()}),
+        'notified_messages': jsonEncode(['release-notification']),
+        'unread_chats': jsonEncode([group]),
+        'file_paths': jsonEncode({'release-file': 'release-path'}),
+      },
+    );
     await service.chatFolders.open(FrontendCache.scopeFor(dbPath, id, login));
     await service.chatFolders.saveFolder(
       name: 'release chats',

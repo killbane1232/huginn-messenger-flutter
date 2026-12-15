@@ -63,6 +63,13 @@ String _peerLoginForDisplay(
   return separator > 0 ? identity.substring(0, separator) : identity;
 }
 
+String _formatTime(DateTime dt) {
+  final localTime = dt.toLocal();
+  final h = localTime.hour.toString().padLeft(2, '0');
+  final m = localTime.minute.toString().padLeft(2, '0');
+  return '$h:$m';
+}
+
 bool _needsLoginSetup(String? username) {
   final value = username?.trim() ?? '';
   if (value.isEmpty) return true;
@@ -524,6 +531,7 @@ class FirstLoginScreen extends StatefulWidget {
 class _FirstLoginScreenState extends State<FirstLoginScreen> {
   final _loginCtrl = TextEditingController();
   bool _busy = false;
+  bool _retryConnection = false;
   String? _error;
 
   @override
@@ -532,14 +540,19 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
     super.dispose();
   }
 
+  String _t(String en, String ru) =>
+      widget.service.appearanceSettings.text(en, ru);
+
   Future<void> _saveLogin() async {
+    if (_busy) return;
     final login = _loginCtrl.text.trim();
-    if (login.isEmpty) {
-      setState(() => _error = 'Enter a login');
-      return;
-    }
-    if (_needsLoginSetup(login)) {
-      setState(() => _error = 'Login cannot be a UUID');
+    if (login.isEmpty || _needsLoginSetup(login)) {
+      setState(() {
+        _retryConnection = false;
+        _error = login.isEmpty
+            ? _t('Enter a login', 'Введите логин')
+            : _t('Login cannot be a UUID', 'Логин не может быть UUID');
+      });
       return;
     }
 
@@ -547,14 +560,28 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
       _busy = true;
       _error = null;
     });
-    final ok = await widget.service.setUsername(login);
+    bool ok;
+    try {
+      ok = await widget.service.setUsername(login);
+    } catch (_) {
+      ok = false;
+    }
     if (!mounted) return;
     if (ok) {
       widget.onComplete();
     } else {
       setState(() {
         _busy = false;
-        _error = 'Failed to save login';
+        _retryConnection = !widget.service.isReady;
+        _error = _retryConnection
+            ? _t(
+                'Could not reconnect. Your login is still in the field.',
+                'Не удалось подключиться. Логин остался в поле.',
+              )
+            : _t(
+                'Could not save your login. Try again.',
+                'Не удалось сохранить логин. Повторите попытку.',
+              );
       });
     }
   }
@@ -628,6 +655,7 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
                       prefixIcon: const Icon(Icons.person_outline),
                       border: const OutlineInputBorder(),
                       errorText: _error,
+                      errorMaxLines: 3,
                     ),
                     onSubmitted: (_) => _saveLogin(),
                   ),
@@ -636,7 +664,14 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
                     width: double.infinity,
                     child: FilledButton(
                       onPressed: _busy ? null : _saveLogin,
-                      child: const Text('Continue'),
+                      child: Text(
+                        _retryConnection
+                            ? _t(
+                                'Reconnect and retry',
+                                'Подключиться и повторить',
+                              )
+                            : _t('Continue', 'Продолжить'),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -676,15 +711,33 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
   }
 }
 
-class HomeScreen extends StatefulWidget {
+class HomeScreen extends StatelessWidget {
   final MessengerService service;
   const HomeScreen({super.key, required this.service});
 
   @override
-  State<HomeScreen> createState() => _HomeScreenState();
+  Widget build(BuildContext context) => ValueListenableBuilder<Object>(
+    valueListenable: service.account,
+    builder: (context, session, _) => _AccountHome(
+      key: ObjectKey(session),
+      service: service,
+      session: session,
+    ),
+  );
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _AccountHome extends StatefulWidget {
+  const _AccountHome({super.key, required this.service, required this.session});
+  final MessengerService service;
+  final Object session;
+
+  @override
+  State<_AccountHome> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<_AccountHome> {
+  bool get _sameAccount =>
+      identical(widget.session, widget.service.account.value);
   String? _selectedFolderId;
   bool _scanningPeer = false;
 
@@ -693,6 +746,8 @@ class _HomeScreenState extends State<HomeScreen> {
   final Map<String, ChatMessage> _lastMessages = {};
   final Set<String> _loadedMessagePreviews = {};
   final Map<String, int> _previewVersions = {};
+  final _previewErrors = <String>{};
+  int _previewVersion = 0;
   Set<String> _hiddenChatIds = {};
   final Set<String> _deletedSearchResults = {};
   final _searchCtrl = TextEditingController();
@@ -700,7 +755,12 @@ class _HomeScreenState extends State<HomeScreen> {
   StreamSubscription<List<Peer>>? _peersSub;
   StreamSubscription<AppEvent>? _eventSub;
 
-  List<Peer> get _visiblePeers => _peersInFolder(_selectedFolder);
+  int _byActivity(String a, String b) {
+    final first = _lastMessages[a];
+    final second = _lastMessages[b];
+    if (first == null) return second == null ? 0 : 1;
+    return second == null ? -1 : second.timestamp.compareTo(first.timestamp);
+  }
 
   List<Peer> _peersInFolder(ChatFolder? folder) {
     final groupIds = _groups.map((group) => group.uid).toSet();
@@ -713,16 +773,8 @@ class _HomeScreenState extends State<HomeScreen> {
         )
         .toList();
     peers.sort((a, b) {
-      final aMessage = _lastMessages[a.key];
-      final bMessage = _lastMessages[b.key];
-      if (aMessage != null && bMessage != null) {
-        final byTime = bMessage.timestamp.compareTo(aMessage.timestamp);
-        if (byTime != 0) return byTime;
-      } else if (aMessage != null) {
-        return -1;
-      } else if (bMessage != null) {
-        return 1;
-      }
+      final byTime = _byActivity(a.key, b.key);
+      if (byTime != 0) return byTime;
       final byName = a.displayName.toLowerCase().compareTo(
         b.displayName.toLowerCase(),
       );
@@ -737,13 +789,22 @@ class _HomeScreenState extends State<HomeScreen> {
           _isChatVisible(group.uid) &&
           _matchesFolder(folder, group.uid, isGroup: true),
     );
-    if (!_searching) return groups.toList();
-
-    final query = _searchCtrl.text.trim().toLowerCase();
-    return groups.where((group) {
-      return group.name.toLowerCase().contains(query) ||
-          group.uid.toLowerCase().contains(query);
-    }).toList();
+    final query = _searching ? _searchCtrl.text.trim().toLowerCase() : '';
+    final visible = groups
+        .where(
+          (group) =>
+              query.isEmpty ||
+              group.name.toLowerCase().contains(query) ||
+              group.uid.toLowerCase().contains(query),
+        )
+        .toList();
+    visible.sort((a, b) {
+      final byTime = _byActivity(a.uid, b.uid);
+      if (byTime != 0) return byTime;
+      final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      return byName != 0 ? byName : a.uid.compareTo(b.uid);
+    });
+    return visible;
   }
 
   bool _isChatVisible(String chatId) => _searching
@@ -770,7 +831,7 @@ class _HomeScreenState extends State<HomeScreen> {
       true;
 
   void _foldersChanged() {
-    if (!mounted) return;
+    if (!mounted || !_sameAccount) return;
     setState(() {
       if (_selectedFolder == null) _selectedFolderId = null;
     });
@@ -832,7 +893,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _lastMessages.addAll(widget.service.messagePreviews);
     _hiddenChatIds = widget.service.getHiddenChatIds();
     _peersSub = widget.service.peersStream.listen((peers) {
-      if (!mounted) return;
+      if (!mounted || !_sameAccount) return;
       setState(() {
         _hiddenChatIds = widget.service.getHiddenChatIds();
         _peers = _searching
@@ -842,28 +903,37 @@ class _HomeScreenState extends State<HomeScreen> {
       unawaited(_loadMessagePreviews());
     });
     _eventSub = widget.service.events.listen((event) {
-      if (mounted && event is ChatReadStateChangedEvent) {
+      if (mounted && _sameAccount && event is ChatReadStateChangedEvent) {
         setState(() {});
         return;
       }
-      if (mounted && event is MessageDeletedEvent) {
+      if (mounted && _sameAccount && event is MessageDeletedEvent) {
         widget.service.forgetMessagePreview(event.chatId);
-        _previewVersions.update(event.chatId, (v) => v + 1, ifAbsent: () => 1);
+        _previewVersions[event.chatId] = ++_previewVersion;
         setState(() => _lastMessages.remove(event.chatId));
-        unawaited(_loadMessagePreviews(refresh: true));
+        unawaited(_loadMessagePreviews(refresh: true, only: event.chatId));
         return;
       }
-      if (!mounted || event is! MessageEvent) return;
-      _hiddenChatIds = widget.service.getHiddenChatIds();
-      _loadGroups();
+      if (!mounted || !_sameAccount || event is! MessageEvent) return;
       final message = event.message;
+      if (_hiddenChatIds.contains(message.chatId)) {
+        _hiddenChatIds = widget.service.getHiddenChatIds();
+      }
+      if (message.isGroupInvitation ||
+          (message.chatId.isNotEmpty &&
+              !_loadedMessagePreviews.contains(message.chatId))) {
+        _loadGroups();
+        unawaited(_loadMessagePreviews());
+      }
       if (message.chatId.isEmpty) {
-        // Older cores omit the chat ID, including for outgoing/group messages.
-        // Read each chat's history instead of guessing from the sender.
+        // When an older core omits the chat ID, refresh the batch instead
+        // of guessing the conversation from the sender.
         unawaited(_loadMessagePreviews(refresh: true));
       } else if (!_hiddenChatIds.contains(message.chatId)) {
         _deletedSearchResults.remove(message.chatId);
-        _rememberLastMessage(message.chatId, message);
+        setState(() {
+          _rememberLastMessage(message.chatId, message);
+        });
       }
     });
     _loadGroups();
@@ -871,39 +941,73 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _loadGroups() {
+    if (!mounted || !_sameAccount) return;
     final groups = widget.service.getGroups();
-    if (mounted) setState(() => _groups = groups);
+    if (mounted && _sameAccount) setState(() => _groups = groups);
   }
 
   void _loadPeers() {
-    final peers = widget.service.getPeers();
-    if (mounted) setState(() => _peers = peers);
+    final peers = widget.service.peers;
+    if (mounted && _sameAccount) setState(() => _peers = peers);
     unawaited(_loadMessagePreviews());
   }
 
-  Future<void> _loadMessagePreviews({bool refresh = false}) async {
-    final peerIds = {
-      savedMessagesChatId,
-      ..._visiblePeers.map((peer) => peer.key),
-      if (refresh) ..._loadedMessagePreviews,
+  Future<void> _loadMessagePreviews({
+    bool refresh = false,
+    String? only,
+  }) async {
+    final groups = _groups.map((g) => g.uid).toSet();
+    final candidates = only == null
+        ? {
+            savedMessagesChatId,
+            ...groups,
+            for (final peer in _peers)
+              if (!groups.contains(peer.displayLogin)) peer.key,
+            if (refresh) ..._loadedMessagePreviews,
+            if (refresh) ..._previewErrors,
+          }
+        : {only};
+    final ids = <String>{
+      for (final id in candidates)
+        if (id.isNotEmpty &&
+            !_hiddenChatIds.contains(id) &&
+            (refresh || !_loadedMessagePreviews.contains(id)))
+          id,
     };
-    for (final peerId in peerIds) {
-      if (!_loadedMessagePreviews.add(peerId) && !refresh) continue;
-      final version = _previewVersions[peerId] ?? 0;
-      final previous = _lastMessages[peerId];
-      final messages = await widget.service.getMessagesPaginated(
-        peerId,
-        limit: 1,
-      );
-      if (!mounted) return;
-      if ((_previewVersions[peerId] ?? 0) != version) continue;
-      if (messages.isNotEmpty) {
-        _rememberLastMessage(peerId, messages.last);
-      } else if (identical(_lastMessages[peerId], previous)) {
-        widget.service.forgetMessagePreview(peerId);
-        setState(() => _lastMessages.remove(peerId));
-      }
+    if (ids.isEmpty) return;
+    _loadedMessagePreviews.addAll(ids);
+    final version = ++_previewVersion;
+    for (final id in ids) {
+      _previewVersions[id] = version;
     }
+    final Map<String, ChatMessage> previews;
+    try {
+      previews = await widget.service.getChatPreviews(ids);
+    } catch (_) {
+      if (!mounted || !_sameAccount) return;
+      setState(() {
+        for (final id in ids) {
+          if (_previewVersions[id] != version) continue;
+          _loadedMessagePreviews.remove(id);
+          _previewErrors.add(id);
+        }
+      });
+      return;
+    }
+    if (!mounted || !_sameAccount) return;
+    // A single rebuild and a single cache transaction for the whole page.
+    setState(() {
+      for (final id in ids) {
+        if (_previewVersions[id] != version) continue;
+        _previewErrors.remove(id);
+        final message = previews[id];
+        if (message != null) {
+          _rememberLastMessage(id, message);
+        } else if (_lastMessages.remove(id) != null) {
+          widget.service.forgetMessagePreview(id);
+        }
+      }
+    });
   }
 
   void _rememberLastMessage(String chatId, ChatMessage message) {
@@ -915,10 +1019,12 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     // Delayed delivery or a history read must not replace a newer live event.
-    if (previous != null && message.timestamp.isBefore(previous.timestamp)) {
+    if (previous != null && ChatMessage.compareHistory(message, previous) < 0) {
       return;
     }
-    setState(() => _lastMessages[chatId] = message);
+    _previewVersions[chatId] = ++_previewVersion;
+    _previewErrors.remove(chatId);
+    _lastMessages[chatId] = message;
     widget.service.rememberMessagePreview(chatId, message);
   }
 
@@ -963,7 +1069,7 @@ class _HomeScreenState extends State<HomeScreen> {
               PeerQrScannerScreen(settings: widget.service.appearanceSettings),
         ),
       );
-      if (!mounted || link == null) return;
+      if (!mounted || !_sameAccount || link == null) return;
       final self = link.peerKey == widget.service.currentPeerKey;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -1008,7 +1114,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (name == null || name.isEmpty) return;
     final group = await widget.service.createGroup(name);
-    if (mounted) {
+    if (mounted && _sameAccount) {
       if (group != null) {
         _loadGroups();
         ScaffoldMessenger.of(
@@ -1044,6 +1150,15 @@ class _HomeScreenState extends State<HomeScreen> {
         bottom: MuninnConnectionIndicator(service: widget.service),
         centerTitle: true,
         actions: [
+          if (_previewErrors.isNotEmpty)
+            IconButton(
+              tooltip: widget.service.appearanceSettings.text(
+                'Retry loading previews',
+                'Повторить загрузку превью',
+              ),
+              onPressed: () => _loadMessagePreviews(refresh: true),
+              icon: const Icon(Icons.sync_problem),
+            ),
           DownloadsButton(service: widget.service),
           IconButton(
             icon: const Icon(Icons.settings),
@@ -1160,85 +1275,77 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
+    final groupStart = showSaved ? 1 : 0;
+    final peerStart = groupStart + (groups.isEmpty ? 0 : groups.length + 1);
+    final count = peerStart + (peers.isEmpty ? 0 : peers.length + 1);
+    // Keep formatting, author lookup, avatars and context menus lazy even
+    // when the first preview batch contains thousands of conversations.
     return RefreshIndicator(
       onRefresh: _refresh,
-      child: ListView(
+      child: ListView.builder(
         key: PageStorageKey('chat-list:${folder?.id ?? 'all'}'),
         padding: const EdgeInsets.only(bottom: 80),
+        itemCount: count,
+        itemBuilder: (_, index) {
+          if (index < groupStart) return _savedMessagesTile();
+          if (index < peerStart) {
+            if (index == groupStart) {
+              return _chatSection(
+                theme,
+                colorScheme,
+                groups.length,
+                groups: true,
+              );
+            }
+            return _groupTile(groups[index - groupStart - 1]);
+          }
+          if (index == peerStart) {
+            return _chatSection(
+              theme,
+              colorScheme,
+              peers.length,
+              groups: false,
+            );
+          }
+          return _peerTile(peers[index - peerStart - 1], theme);
+        },
+      ),
+    );
+  }
+
+  Widget _chatSection(
+    ThemeData theme,
+    ColorScheme colors,
+    int count, {
+    required bool groups,
+  }) {
+    final t = widget.service.appearanceSettings.text;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, groups ? 12 : 8, 16, 4),
+      child: Row(
         children: [
-          if (showSaved) _savedMessagesTile(),
-          if (groups.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-              child: Row(
-                children: [
-                  Icon(Icons.group, size: 18, color: colorScheme.primary),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Groups',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      color: colorScheme.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      '${groups.length}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: colorScheme.onPrimaryContainer,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+          Icon(
+            groups ? Icons.group : Icons.people,
+            size: 18,
+            color: colors.primary,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            groups ? t('Groups', 'Группы') : t('Peers', 'Пиры'),
+            style: theme.textTheme.titleSmall?.copyWith(color: colors.primary),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: colors.primaryContainer,
+              borderRadius: BorderRadius.circular(10),
             ),
-            ...groups.map(_groupTile),
-          ],
-          if (peers.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Row(
-                children: [
-                  Icon(Icons.people, size: 18, color: colorScheme.primary),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Peers',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      color: colorScheme.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      '${peers.length}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: colorScheme.onPrimaryContainer,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+            child: Text(
+              '$count',
+              style: TextStyle(fontSize: 12, color: colors.onPrimaryContainer),
             ),
-            ...peers.map((p) => _peerTile(p, theme)),
-          ],
+          ),
         ],
       ),
     );
@@ -1284,6 +1391,15 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _groupTile(GroupChat g) {
+    final message = _lastMessages[g.uid];
+    final author = message == null
+        ? ''
+        : widget.service.isOwnMessage(message)
+        ? widget.service.appearanceSettings.text('You', 'Вы')
+        : _peerLoginForDisplay(
+            widget.service.peers,
+            message.authorKey.isNotEmpty ? message.authorKey : message.from,
+          );
     return _chatContextMenu(
       chatId: g.uid,
       name: g.name,
@@ -1297,7 +1413,32 @@ class _HomeScreenState extends State<HomeScreen> {
           g.name,
           style: const TextStyle(fontWeight: FontWeight.w500),
         ),
-        trailing: _chatTrailing(g.uid, status: const Icon(Icons.chevron_right)),
+        subtitle: Text(
+          message == null
+              ? widget.service.appearanceSettings.text(
+                  'No messages yet',
+                  'Сообщений пока нет',
+                )
+              : author.isEmpty
+              ? message.preview
+              : '$author: ${message.preview}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: _chatTrailing(
+          g.uid,
+          status: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (message != null)
+                Text(
+                  _formatTime(message.timestamp),
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              const Icon(Icons.chevron_right),
+            ],
+          ),
+        ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         onTap: () async {
           await Navigator.push(
@@ -1496,7 +1637,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
       ],
     );
-    if (!mounted) return;
+    if (!mounted || !_sameAccount) return;
     if (action == 'rename') {
       await showRenamePeerDialog(context, widget.service, chatId);
       return;
@@ -1537,6 +1678,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
     if (!mounted ||
+        !_sameAccount ||
         confirmed != true ||
         generation != widget.service.runtimeGeneration) {
       return;
@@ -1559,7 +1701,8 @@ class _HomeScreenState extends State<HomeScreen> {
       _deletedSearchResults.add(chatId);
       _lastMessages.remove(chatId);
       _loadedMessagePreviews.remove(chatId);
-      _previewVersions[chatId] = (_previewVersions[chatId] ?? 0) + 1;
+      _previewVersions[chatId] = ++_previewVersion;
+      _previewErrors.remove(chatId);
     });
     widget.service.forgetMessagePreview(chatId);
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1573,7 +1716,9 @@ class _HomeScreenState extends State<HomeScreen> {
         action: SnackBarAction(
           label: t('Manage files', 'Файлы'),
           onPressed: () {
-            if (!mounted || generation != widget.service.runtimeGeneration) {
+            if (!mounted ||
+                !_sameAccount ||
+                generation != widget.service.runtimeGeneration) {
               return;
             }
             Navigator.of(context).push(
@@ -1752,7 +1897,11 @@ class ChatScreen extends StatelessWidget {
       final draft = service.chatDraft(peerId);
       // A different chat or account must start with new history, selection,
       // undo stack, focus and outstanding callbacks.
-      return _ChatView(key: ObjectKey(draft), screen: this, draft: draft);
+      return _ChatView(
+        key: ValueKey((service.account.value, draft)),
+        screen: this,
+        draft: draft,
+      );
     },
   );
 }
@@ -1779,10 +1928,14 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
   final _scrollCtrl = ScrollController(keepScrollOffset: false);
   List<ChatMessage> _msgs = [];
   final _pendingMessageEdits = <String, ChatMessage>{};
+  final _retrying = <String>{};
+  final _pendingReads = <String, ChatMessage>{};
   bool _loading = true;
   bool _loadingMore = false;
-  bool _allLoaded = false;
-  int _loadedOlderCount = 0;
+  bool _historyReady = false;
+  bool _historyError = false;
+  String? _nextCursor;
+  late final Object _account = widget.service.account.value;
   static const int _pageSize = 64;
   StreamSubscription<AppEvent>? _eventSub;
   List<DraftFile> get _attachedFiles => _draft.files;
@@ -1837,7 +1990,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _draft.addListener(_draftChanged);
     unawaited(_draft.checkFiles(opening: true));
-    _loadInitial();
+    _loadHistory();
     _eventSub = widget.service.events.listen(_onEvent);
     _scrollCtrl.addListener(_onScroll);
   }
@@ -1876,7 +2029,9 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final foreground =
         lifecycle == null || lifecycle == AppLifecycleState.resumed;
-    if (foreground && (ModalRoute.isCurrentOf(context) ?? true)) {
+    if (_historyReady &&
+        foreground &&
+        (ModalRoute.isCurrentOf(context) ?? true)) {
       widget.service.activeChat.show(this, widget.peerId);
     } else {
       widget.service.activeChat.hide(this);
@@ -1884,11 +2039,22 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
   }
 
   void _markReadIfVisible() {
-    if (!mounted || _loading) return;
+    if (!mounted ||
+        !_historyReady ||
+        _account != widget.service.account.value) {
+      return;
+    }
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
     widget.service.markChatRead(widget.peerId);
+    if (_pendingReads.isNotEmpty) {
+      final messages = _pendingReads.values.toList();
+      _pendingReads.clear();
+      unawaited(
+        widget.service.acknowledgeReadMessages(widget.peerId, messages),
+      );
+    }
   }
 
   @override
@@ -2135,20 +2301,20 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
             ),
           ),
         if (message.sendFailed && widget.service.isOwnMessage(message)) ...[
-          const PopupMenuItem(
+          PopupMenuItem(
             value: _MessageAction.delete,
             child: ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.delete_outline),
-              title: Text('Удалить'),
+              leading: const Icon(Icons.delete_outline),
+              title: Text(_t('Delete', 'Удалить')),
             ),
           ),
-          const PopupMenuItem(
+          PopupMenuItem(
             value: _MessageAction.retry,
             child: ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.refresh),
-              title: Text('Переотправить'),
+              leading: const Icon(Icons.refresh),
+              title: Text(_t('Retry', 'Переотправить')),
             ),
           ),
         ] else ...[
@@ -2208,34 +2374,58 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
           _removeMessage(message.msgId);
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Не удалось удалить сообщение')),
+            SnackBar(
+              content: Text(
+                _t('Could not delete message', 'Не удалось удалить сообщение'),
+              ),
+            ),
           );
         }
       case _MessageAction.retry:
-        ChatMessage? updated;
-        if (message.files.isEmpty) {
-          updated = widget.service.retryMessage(message.msgId);
-        } else {
-          final transfer = AttachmentTransfer(
-            message.files.first,
-            message.text,
-            retryId: message.msgId,
-          );
-          if (!await _sendBatch(widget.peerId, AttachmentBatch([transfer]))) {
-            return;
-          }
-          if (!mounted) return;
-          if (transfer.queued) updated = transfer.result?.message;
-        }
-        if (updated != null) {
-          _appendMessage(updated);
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Не удалось переотправить сообщение')),
-          );
-        }
+        await _retryMessage(message);
       case null:
         break;
+    }
+  }
+
+  Future<void> _retryMessage(ChatMessage message) async {
+    final id = message.msgId;
+    // The menu may still be open when a late confirmation or edit arrives.
+    final latest = _msgs.where((row) => row.msgId == id).firstOrNull;
+    if (id.isEmpty ||
+        !identical(message, latest) ||
+        !message.sendFailed ||
+        !_retrying.add(id)) {
+      return;
+    }
+    try {
+      ChatMessage? updated;
+      if (message.files.isEmpty) {
+        updated = widget.service.retryMessage(id);
+      } else {
+        final transfer = AttachmentTransfer(
+          message.files.first,
+          message.text,
+          retryId: id,
+        );
+        if (!await _sendBatch(widget.peerId, AttachmentBatch([transfer]))) {
+          return;
+        }
+        if (!mounted || widget.service.account.value != _account) return;
+        if (transfer.queued) updated = transfer.result?.message;
+      }
+      if (updated != null && updated.msgId == id) {
+        _appendMessage(updated);
+      } else if (_msgs.any((row) => identical(row, message))) {
+        _notice(
+          _t(
+            'Could not queue the retry',
+            'Не удалось повторно поставить сообщение в очередь',
+          ),
+        );
+      }
+    } finally {
+      _retrying.remove(id);
     }
   }
 
@@ -2356,13 +2546,6 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     );
   }
 
-  String _formatTime(DateTime dt) {
-    final localTime = dt.toLocal();
-    final h = localTime.hour.toString().padLeft(2, '0');
-    final m = localTime.minute.toString().padLeft(2, '0');
-    return '$h:$m';
-  }
-
   bool _isImageFile(String filename) {
     final ext = filename.split('.').last.toLowerCase();
     return ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'].contains(ext);
@@ -2473,7 +2656,10 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         _deletedMessageIds.contains(message.msgId)) {
       return;
     }
-    _markReadIfVisible();
+    if (!edited) {
+      _pendingReads[message.msgId] = message;
+      _markReadIfVisible();
+    }
     final existing = message.msgId.isEmpty
         ? -1
         : _msgs.indexWhere((item) => item.msgId == message.msgId);
@@ -2485,18 +2671,25 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
       return;
     }
     if (edited) {
-      if (_loading || _loadingMore) {
+      if (_loading || _loadingMore || message.delivery != null) {
         final pending = _pendingMessageEdits[message.msgId];
         if (pending == null || message.shouldReplace(pending)) {
           _pendingMessageEdits[message.msgId] = message;
+          // Keep the most recent out-of-order status events bounded when
+          // many old outgoing messages expire together.
+          if (_pendingMessageEdits.length > 2 * _pageSize) {
+            _pendingMessageEdits.remove(_pendingMessageEdits.keys.first);
+          }
         }
       }
       return;
     }
+    final pending = _pendingMessageEdits.remove(message.msgId);
     setState(() {
-      _msgs.add(message);
-      _loadedOlderCount++;
-      _msgs.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      _msgs.add(
+        pending != null && pending.shouldReplace(message) ? pending : message,
+      );
+      _msgs.sort(ChatMessage.compareHistory);
     });
     _scrollToBottom();
   }
@@ -2505,33 +2698,38 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       _deletedMessageIds.add(msgId);
-      final previousCount = _msgs.length;
+      _pendingReads.remove(msgId);
+      _pendingMessageEdits.remove(msgId);
       _msgs.removeWhere((message) => message.msgId == msgId);
-      _loadedOlderCount -= previousCount - _msgs.length;
       if (_replyingTo?.msgId == msgId) _draft.reply = null;
     });
   }
 
   Future<void> _appendLegacyEventIfCurrent(ChatMessage eventMessage) async {
     if (eventMessage.msgId.isEmpty) return;
-    final latest = await widget.service.getMessagesPaginated(
-      widget.peerId,
-      limit: _pageSize,
-      offset: 0,
-    );
-    if (!mounted) return;
-    final matching = latest.where(
-      (message) => message.msgId == eventMessage.msgId,
-    );
-    if (matching.isNotEmpty) _appendMessage(matching.first);
+    final session = _account;
+    try {
+      final page = await widget.service.getHistoryPage(
+        widget.peerId,
+        limit: _pageSize,
+      );
+      if (!mounted || session != widget.service.account.value) return;
+      final matching = page.messages.where(
+        (m) => m.msgId == eventMessage.msgId,
+      );
+      if (matching.isNotEmpty) _appendMessage(matching.first);
+    } catch (_) {
+      // This is a best-effort match for an event without a chat ID. Never
+      // append it to the wrong conversation or advance the history cursor.
+    }
   }
 
   void _onScroll() {
     if (_scrollCtrl.position.extentAfter <= 100 &&
+        !_historyError &&
         !_loadingMore &&
-        !_allLoaded &&
-        _msgs.isNotEmpty) {
-      _loadMore();
+        _nextCursor != null) {
+      _loadHistory();
     }
   }
 
@@ -2555,48 +2753,68 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         byId[message.msgId] = candidate;
       }
     }
-    _pendingMessageEdits.clear();
-    _msgs = [...legacy, ...byId.values]
-      ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    _pendingMessageEdits.removeWhere((id, _) => byId.containsKey(id));
+    _msgs = [...legacy, ...byId.values]..sort(ChatMessage.compareHistory);
   }
 
-  Future<void> _loadInitial() async {
-    setState(() => _loading = true);
-    final msgs = await widget.service.getMessagesPaginated(
-      widget.peerId,
-      limit: _pageSize,
-      offset: 0,
-    );
-    if (!mounted) return;
+  Future<void> _loadHistory() async {
+    final session = _account;
+    final cursor = _nextCursor;
     setState(() {
-      _mergeHistory(msgs);
-      _loadedOlderCount = _msgs.length;
-      _allLoaded = msgs.length < _pageSize;
-      _loading = false;
+      _historyError = false;
+      _loading = !_historyReady;
+      _loadingMore = _historyReady;
     });
-    _markReadIfVisible();
-    // The reversed list starts at the newest message on its first layout.
-  }
-
-  Future<void> _loadMore() async {
-    if (_loadingMore || _allLoaded) return;
-    setState(() => _loadingMore = true);
-    final olderMsgs = await widget.service.getMessagesPaginated(
-      widget.peerId,
-      limit: _pageSize,
-      offset: _loadedOlderCount,
-    );
-    if (!mounted) return;
+    final HistoryPage page;
+    try {
+      page = await widget.service.getHistoryPage(
+        widget.peerId,
+        limit: _pageSize,
+        before: cursor,
+      );
+    } catch (_) {
+      if (!mounted || session != widget.service.account.value) return;
+      setState(() {
+        _historyError = true;
+        _loading = _loadingMore = false;
+      });
+      return;
+    }
+    if (!mounted || session != widget.service.account.value) return;
     setState(() {
-      _mergeHistory(olderMsgs);
-      _loadedOlderCount = _msgs.length;
-      if (olderMsgs.length < _pageSize) {
-        _allLoaded = true;
+      _mergeHistory(page.messages);
+      for (final message in page.messages) {
+        if (!_deletedMessageIds.contains(message.msgId)) {
+          _pendingReads[message.msgId] = message;
+        }
       }
-      _loadingMore = false;
+      _nextCursor = page.nextCursor;
+      _historyReady = true;
+      _loading = _loadingMore = false;
     });
-    // Older rows extend the far end of the reversed list, preserving the offset.
+    // The reversed list grows at the far end, preserving the visible offset.
+    _updateChatVisibility();
+    _markReadIfVisible();
   }
+
+  Widget _historyRetry() => Padding(
+    padding: const EdgeInsets.all(8),
+    child: Row(
+      children: [
+        const Icon(Icons.error_outline),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            _t('Could not load messages', 'Не удалось загрузить сообщения'),
+          ),
+        ),
+        TextButton(
+          onPressed: _loadHistory,
+          child: Text(_t('Retry', 'Повторить')),
+        ),
+      ],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -2664,11 +2882,14 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         top: false,
         child: Column(
           children: [
+            if (_historyError) _historyRetry(),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : _msgs.isEmpty
-                  ? _emptyChat(theme)
+                  ? _historyError
+                        ? const SizedBox.shrink()
+                        : _emptyChat(theme)
                   : ListView.builder(
                       controller: _scrollCtrl,
                       // Anchor the latest message to the composer, including
@@ -2746,12 +2967,32 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     );
   }
 
+  String? _deliveryLabel(ChatMessage message) {
+    if (message.deliveryUnconfirmed) {
+      return _t(
+        'The queue expired without confirmation. The recipient may already have this message.',
+        'Срок отправки истёк без подтверждения. Возможно, сообщение уже получено.',
+      );
+    }
+    if (message.sendFailed) return _t('Not sent', 'Не отправлено');
+    return switch (message.delivery) {
+      MessageDelivery.queued => _t('Queued', 'В очереди'),
+      MessageDelivery.registered => _t(
+        'Registered in the directory',
+        'Зарегистрировано в каталоге',
+      ),
+      MessageDelivery.placed => _t('Copy stored', 'Копия размещена'),
+      MessageDelivery.expiredUnconfirmed || null => null,
+    };
+  }
+
   Widget _messageBubble(
     ChatMessage m,
     bool own,
     ThemeData theme,
     ColorScheme colorScheme,
   ) {
+    final delivery = own ? _deliveryLabel(m) : null;
     final formatted = FormattedMessageText.parse(m.text);
     final borderRadius = BorderRadius.only(
       topLeft: const Radius.circular(18),
@@ -2996,17 +3237,33 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
                 ),
               ),
             ),
-          if (m.sendFailed)
+          if (delivery != null)
             Padding(
               padding: const EdgeInsets.only(top: 3, right: 12, bottom: 2),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.error_outline, size: 14, color: colorScheme.error),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Не отправлено',
-                    style: TextStyle(fontSize: 12, color: colorScheme.error),
+                  if (m.sendFailed) ...[
+                    Icon(
+                      m.deliveryUnconfirmed
+                          ? Icons.help_outline
+                          : Icons.error_outline,
+                      size: 15,
+                      color: colorScheme.error,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  Flexible(
+                    child: Text(
+                      delivery,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: m.sendFailed
+                            ? colorScheme.error
+                            : colorScheme.onSurfaceVariant,
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -3027,7 +3284,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     final platform = theme.platform;
 
     if (message.sendFailed && own) {
-      return GestureDetector(
+      final failed = GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapUp: (details) => _showMessageMenu(message, details.globalPosition),
         onSecondaryTapUp: (details) =>
@@ -3035,6 +3292,18 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         onLongPressStart: (details) =>
             _showMessageMenu(message, details.globalPosition),
         child: IgnorePointer(child: child),
+      );
+      if (!message.deliveryUnconfirmed) return failed;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          failed,
+          TextButton.icon(
+            onPressed: _sending != null ? null : () => _retryMessage(message),
+            icon: const Icon(Icons.refresh),
+            label: Text(_t('Retry', 'Переотправить')),
+          ),
+        ],
       );
     }
 
@@ -3323,6 +3592,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late String _messageChunkTtl;
   bool _saving = false;
   _SettingsSection? _section;
+  _SettingsSection? _failedSave;
+  bool _retryConnection = false;
   UpdateCheck? _updateCheck;
   AppUpdatesController? _updates;
   String _t(String en, String ru) =>
@@ -3331,13 +3602,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    final c = widget.service.config;
-    _uCtrl = TextEditingController(text: c.username);
-    _messageChunkTtl = c.chunkTtl;
+    _loadProfile();
     if (widget.openUpdates) {
       _section = _SettingsSection.updates;
     }
     _updateCheck = widget.initialUpdateCheck;
+  }
+
+  void _loadProfile() {
+    _failedSave = null;
+    final c = widget.service.config;
+    _uCtrl = TextEditingController(text: c.username);
+    _messageChunkTtl = c.chunkTtl;
+  }
+
+  bool _restoreAccount(String signature) {
+    final previous = widget.service.account.value;
+    final ok = widget.service.applyReloginSignature(signature.trim());
+    if (ok) widget.service.refreshAccount();
+    if (mounted && (ok || previous != widget.service.account.value)) {
+      final old = _uCtrl;
+      setState(_loadProfile);
+      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    }
+    return ok;
   }
 
   void _showUpdates(UpdateCheck? check) {
@@ -3456,7 +3744,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     if (!mounted || signature == null || signature.trim().isEmpty) return;
 
-    final ok = widget.service.applyReloginSignature(signature.trim());
+    final ok = _restoreAccount(signature);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(ok ? 'Key applied' : 'Failed to apply key')),
@@ -3484,7 +3772,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           FilledButton(
             onPressed: () {
-              final ok = widget.service.applyReloginSignature(ctrl.text.trim());
+              final ok = _restoreAccount(ctrl.text);
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
@@ -3541,40 +3829,76 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _save() async {
-    final current = widget.service.config;
-    final updated = AppConfig(
-      username: _section == _SettingsSection.profile
-          ? _uCtrl.text.trim()
-          : current.username,
-      muninnAddr: current.muninnAddr,
-      chunkTtl: _section == _SettingsSection.storage
-          ? _messageChunkTtl
-          : current.chunkTtl,
-      dbPath: current.dbPath,
-      rnsConfig: current.rnsConfig,
-    );
+    if (_saving) return;
+    final section = _section;
     setState(() => _saving = true);
+    bool ok;
     try {
-      final ok = await widget.service.saveRnsConfig(updated);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            ok
-                ? _t('Saved', 'Сохранено')
-                : _t('Failed to save', 'Не удалось сохранить'),
+      final current = widget.service.config;
+      final updated = AppConfig(
+        username: section == _SettingsSection.profile
+            ? _uCtrl.text.trim()
+            : current.username,
+        muninnAddr: current.muninnAddr,
+        chunkTtl: section == _SettingsSection.storage
+            ? _messageChunkTtl
+            : current.chunkTtl,
+        dbPath: current.dbPath,
+        rnsConfig: current.rnsConfig,
+      );
+      ok = await widget.service.saveRnsConfig(updated);
+    } catch (_) {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      _failedSave = ok ? null : section;
+      _retryConnection = !ok && !widget.service.isReady;
+    });
+    if (ok) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(_t('Saved', 'Сохранено'))));
+    }
+  }
+
+  Widget _saveButton(_SettingsSection section) {
+    final retry = _failedSave == section;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (retry)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              _retryConnection
+                  ? _t(
+                      'Could not reconnect. Your changes are still in the form.',
+                      'Не удалось подключиться. Изменения остались в форме.',
+                    )
+                  : _t(
+                      'Could not save. Try again.',
+                      'Не удалось сохранить. Повторите попытку.',
+                    ),
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        FilledButton.icon(
+          onPressed: _saving ? null : _save,
+          icon: Icon(retry ? Icons.refresh : Icons.save_outlined),
+          label: Text(
+            _saving
+                ? _t('Saving…', 'Сохранение…')
+                : retry && _retryConnection
+                ? _t('Reconnect and retry', 'Подключиться и повторить')
+                : retry
+                ? _t('Retry', 'Повторить')
+                : _t('Save', 'Сохранить'),
           ),
         ),
-      );
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(_t('Failed to save', 'Не удалось сохранить'))),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
+      ],
+    );
   }
 
   String _sectionTitle(_SettingsSection section) => switch (section) {
@@ -3738,7 +4062,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _sectionHeader('Account', Icons.person, colorScheme),
               const SizedBox(height: 8),
               TextField(
+                key: ObjectKey(_uCtrl),
                 controller: _uCtrl,
+                enabled: !_saving,
                 decoration: const InputDecoration(
                   labelText: 'Username',
                   border: OutlineInputBorder(),
@@ -3770,7 +4096,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: _applyReloginKey,
+                      onPressed: _saving ? null : _applyReloginKey,
                       icon: const Icon(Icons.vpn_key, size: 18),
                       label: const Text('Apply key'),
                     ),
@@ -3781,21 +4107,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
-                  onPressed: _scanReloginKey,
+                  onPressed: _saving ? null : _scanReloginKey,
                   icon: const Icon(Icons.qr_code_scanner, size: 18),
                   label: const Text('Scan relogin QR code'),
                 ),
               ),
               const SizedBox(height: 24),
-              FilledButton.icon(
-                onPressed: _saving ? null : _save,
-                icon: const Icon(Icons.save_outlined),
-                label: Text(
-                  _saving
-                      ? _t('Saving…', 'Сохранение…')
-                      : _t('Save', 'Сохранить'),
-                ),
-              ),
+              _saveButton(section),
             ],
             if (section == _SettingsSection.connection) ...[
               ListTile(
@@ -3870,18 +4188,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: Text(_t('1 month', '1 месяц')),
                   ),
                 ],
-                onChanged: (v) => setState(() => _messageChunkTtl = v!),
+                onChanged: _saving
+                    ? null
+                    : (v) => setState(() => _messageChunkTtl = v!),
               ),
               const SizedBox(height: 24),
-              FilledButton.icon(
-                onPressed: _saving ? null : _save,
-                icon: const Icon(Icons.save_outlined),
-                label: Text(
-                  _saving
-                      ? _t('Saving…', 'Сохранение…')
-                      : _t('Save', 'Сохранить'),
-                ),
-              ),
+              _saveButton(section),
             ],
             if (section == _SettingsSection.appearance)
               AppearanceSettingsPanel(

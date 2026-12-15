@@ -36,7 +36,8 @@ class _FakeMessengerService extends MessengerService {
   Future<void> deletePersonalDownloads(List<String> ids) async =>
       cleaned.addAll(ids);
   final history = <String, ChatMessage>{};
-  final historyRequests = <({String peerId, int limit, int offset})>[];
+  final previewRequests = <Set<String>>[];
+  bool failPreviews = false;
   final pendingHistory = <String, Completer<List<ChatMessage>>>{};
 
   @override
@@ -45,8 +46,9 @@ class _FakeMessengerService extends MessengerService {
   @override
   String get currentUserId => 'my-key';
 
+  String identity = 'me:my-key';
   @override
-  String get currentPeerKey => 'me:my-key';
+  String get currentPeerKey => identity;
 
   void receive(ChatMessage message) {
     markMessageUnread(message);
@@ -90,16 +92,33 @@ class _FakeMessengerService extends MessengerService {
   void refreshPeers() => peerEvents.add(peerList);
 
   @override
-  Future<List<ChatMessage>> getMessagesPaginated(
+  Future<HistoryPage> getHistoryPage(
     String peerId, {
     int limit = 64,
-    int offset = 0,
-  }) async {
-    historyRequests.add((peerId: peerId, limit: limit, offset: offset));
-    final pending = pendingHistory.remove(peerId);
-    if (pending != null) return pending.future;
-    final message = history[peerId];
-    return message == null ? [] : [message];
+    String? before,
+  }) async => HistoryPage([?history[peerId]]);
+
+  @override
+  Future<Map<String, ChatMessage>> getChatPreviews(
+    Iterable<String> chatIds,
+  ) async {
+    final ids = chatIds.toSet();
+    previewRequests.add(ids);
+    if (failPreviews) throw const HistoryReadException();
+    final result = <String, ChatMessage>{
+      for (final id in ids) id: ?history[id],
+    };
+    for (final id in ids) {
+      final pending = pendingHistory.remove(id);
+      if (pending == null) continue;
+      final rows = await pending.future;
+      if (rows.isEmpty) {
+        result.remove(id);
+      } else {
+        result[id] = rows.last;
+      }
+    }
+    return result;
   }
 
   @override
@@ -165,6 +184,147 @@ void main() {
   }
 
   Finder unread(String chatId) => find.byKey(ValueKey('unread:$chatId'));
+
+  testWidgets('failed preview batch keeps cached messages and offers retry', (
+    tester,
+  ) async {
+    service.peerList = [alice];
+    final old = _message(alice, 'Cached', '2026-01-01');
+    service.rememberMessagePreview(alice.key, old);
+    service.markMessageUnread(old);
+    service.failPreviews = true;
+    await showHome(tester);
+    expect(find.text('Cached'), findsOneWidget);
+    expect(service.messagePreviews[alice.key], same(old));
+    expect(service.hasUnreadMessages(alice.key), isTrue);
+    service.failPreviews = false;
+    service.history[alice.key] = _message(alice, 'Restored', '2026-01-02');
+    await tester.tap(find.byTooltip('Retry loading previews'));
+    await tester.pumpAndSettle();
+    expect(find.text('Restored'), findsOneWidget);
+    expect(find.byTooltip('Retry loading previews'), findsNothing);
+    expect(service.previewRequests, hasLength(2));
+  });
+
+  for (final total in [100, 1000]) {
+    testWidgets(
+      '$total conversations use one request and build only visible rows',
+      (tester) async {
+        service.peerList = List.generate(total, (i) => Peer(login: 'peer-$i'));
+        for (final peer in service.peerList) {
+          service.history[peer.key] = _message(peer, 'Preview', '2026-01-01');
+        }
+        await showHome(tester);
+        expect(service.previewRequests.single, hasLength(total + 1));
+        expect(service.messagePreviews, hasLength(total));
+        expect(find.byType(ListTile).evaluate().length, lessThan(32));
+        service.searchResults = [service.peerList.last];
+        await tester.enterText(find.byType(TextField), 'peer-${total - 1}');
+        await tester.pumpAndSettle();
+        expect(find.byKey(ValueKey('peer-${total - 1}')), findsOneWidget);
+        expect(service.previewRequests, hasLength(1));
+      },
+    );
+  }
+
+  testWidgets(
+    'group previews show the exact author and time and sort across restart',
+    (tester) async {
+      final alias = Peer(
+        login: 'alice',
+        signatureKey: 'two',
+        customName: 'Second',
+      );
+      service.peerList = [
+        Peer(login: 'alice', signatureKey: 'one', customName: 'First'),
+        alias,
+      ];
+      service.groupList = [
+        GroupChat(uid: 'g1', name: 'Alpha'),
+        GroupChat(uid: 'g2', name: 'Zeta'),
+      ];
+      final time = DateTime(2026, 1, 1, 14, 55);
+      final old = ChatMessage(
+        from: 'me',
+        authorKey: service.currentPeerKey,
+        chatId: 'g1',
+        text: 'Hi',
+        timestamp: time.subtract(const Duration(hours: 1)),
+        msgId: 'old',
+      );
+      final latest = ChatMessage(
+        from: 'alice',
+        authorKey: alias.key,
+        chatId: 'g2',
+        text: 'Hello',
+        timestamp: time,
+        msgId: 'new',
+      );
+      service.history.addAll({'g1': old, 'g2': latest});
+      for (var restart = 0; restart < 2; restart++) {
+        await showHome(tester);
+        expect(service.previewRequests.last, {
+          savedMessagesChatId,
+          'g1',
+          'g2',
+          ...service.peerList.map((p) => p.key),
+        });
+        expect(find.text('Second: Hello'), findsOneWidget);
+        expect(find.text('You: Hi'), findsOneWidget);
+        expect(find.text('14:55'), findsOneWidget);
+        expect(_peerOrder(tester).take(2), ['g2', 'g1']);
+        await tester.pumpWidget(const SizedBox());
+      }
+      await showHome(tester);
+      service.receive(_message(alias, 'Later', '2026-01-03', chatId: 'g1'));
+      await tester.pumpAndSettle();
+      expect(_peerOrder(tester).take(2), ['g1', 'g2']);
+    },
+  );
+
+  testWidgets(
+    'new signing key clears the home screen and rejects late history',
+    (tester) async {
+      service.peerList = [alice, bob];
+      service.groupList = [GroupChat(uid: 'old', name: 'Private group')];
+      final pending = Completer<List<ChatMessage>>();
+      final old = _message(alice, 'Private chat', '2026-01-02');
+      service.history[alice.key] = old;
+      service.history[savedMessagesChatId] = _message(
+        alice,
+        'Private saved',
+        '2026-01-02',
+        chatId: savedMessagesChatId,
+      );
+      await showHome(tester);
+      expect(find.text('Private saved'), findsOneWidget);
+      expect(find.text('Private chat'), findsOneWidget);
+      expect(find.text('Private group'), findsOneWidget);
+      service.pendingHistory[bob.key] = pending;
+      service.messageEvents.add(
+        MessageEvent(_message(alice, 'legacy', '2026-01-03', chatId: '')),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'private search');
+      await tester.pumpAndSettle();
+      service.history.clear();
+      service.groupList.clear();
+      service.forgetMessagePreview(alice.key);
+      service.forgetMessagePreview(savedMessagesChatId);
+      service.identity = 'me:different-key';
+      service.refreshAccount();
+      pending.complete([_message(bob, 'Late private chat', '2026-01-03')]);
+      await tester.pumpAndSettle();
+      expect(find.text('private search'), findsNothing);
+      expect(find.textContaining('Private'), findsNothing);
+      expect(find.text('Late private chat'), findsNothing);
+      expect(service.messagePreviews, isEmpty);
+      expect(
+        service.previewRequests.where((ids) => ids.contains(bob.key)),
+        hasLength(3),
+      );
+    },
+  );
 
   testWidgets(
     'incoming peer and group messages show dots without changing presence',
@@ -556,11 +716,14 @@ void main() {
     expect(find.text('Previous day'), findsOneWidget);
     expect(find.text('No messages yet'), findsNWidgets(2));
     expect(service.peerList.first, charlie);
-    expect(service.historyRequests, hasLength(6));
-    expect(
-      service.historyRequests.every((r) => r.limit == 1 && r.offset == 0),
-      isTrue,
-    );
+    expect(service.previewRequests.single, {
+      savedMessagesChatId,
+      alice.key,
+      bob.key,
+      charlie.key,
+      delta.key,
+      echo.key,
+    });
   });
 
   testWidgets('deleting a failed message refreshes the chat preview', (
@@ -638,7 +801,11 @@ void main() {
     expect(find.text('Incoming'), findsOneWidget);
     expect(find.text('Delayed'), findsNothing);
     expect(find.text('Group message'), findsNothing);
-    expect(service.historyRequests, hasLength(3));
+    expect(service.previewRequests.single, {
+      savedMessagesChatId,
+      alice.key,
+      bob.key,
+    });
   });
 
   testWidgets('a pending history read cannot overwrite a newer event', (
@@ -683,7 +850,10 @@ void main() {
     service.refreshPeers();
     await tester.pumpAndSettle();
     expect(_peerOrder(tester), [bob.key, alice.key]);
-    expect(service.historyRequests, hasLength(3));
+    expect(service.previewRequests, [
+      {savedMessagesChatId, alice.key},
+      {bob.key},
+    ]);
   });
 
   testWidgets('search results load previews and continue receiving updates', (

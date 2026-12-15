@@ -49,21 +49,23 @@ class _Service extends MessengerService {
   @override
   AppConfig get config => AppConfig(username: 'bob');
   @override
-  Future<List<ChatMessage>> getMessagesPaginated(
+  Future<HistoryPage> getHistoryPage(
     String peerId, {
     int limit = 64,
-    int offset = 0,
-  }) async => peerId != sourceChat || offset != 0
-      ? []
-      : [
-          ChatMessage(
-            msgId: 'message',
-            chatId: sourceChat,
-            from: 'sender',
-            text: message,
-            timestamp: DateTime(2026, 12, 9),
-          ),
-        ];
+    String? before,
+  }) async => HistoryPage(
+    peerId != sourceChat || before != null
+        ? []
+        : [
+            ChatMessage(
+              msgId: 'message',
+              chatId: sourceChat,
+              from: 'sender',
+              text: message,
+              timestamp: DateTime(2026, 12, 9),
+            ),
+          ],
+  );
 }
 
 class _Downloads extends PathProviderPlatform {

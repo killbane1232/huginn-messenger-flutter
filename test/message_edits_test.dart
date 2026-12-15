@@ -32,11 +32,11 @@ class EditService extends MessengerService {
   @override
   String? get lastSendError => conflict ? 'Версия уже изменилась' : null;
   @override
-  Future<List<ChatMessage>> getMessagesPaginated(
+  Future<HistoryPage> getHistoryPage(
     String peerId, {
     int limit = 64,
-    int offset = 0,
-  }) => ready.future;
+    String? before,
+  }) async => HistoryPage(await ready.future);
   @override
   ChatMessage? editMessage(ChatMessage original, String text) {
     edits.add((original.msgId, original.revision, text));

@@ -130,12 +130,32 @@ void main() {
     text: 'Outgoing',
     timestamp: DateTime.utc(2026),
     revision: revision,
+    editedAt: revision == 0 ? null : DateTime.utc(2026, 1, 2),
     delivery: delivery,
     deliveryUpdatedAt: update,
     sendError: delivery == MessageDelivery.expiredUnconfirmed
         ? 'delivery_unconfirmed'
         : '',
   );
+
+  Finder statusIcon(String label) => find.byWidgetPredicate(
+    (widget) => widget is Icon && widget.semanticLabel == label,
+    description: 'delivery icon with label $label',
+  );
+
+  void expectStatus(WidgetTester tester, String label, IconData icon) {
+    expect(find.text(label), findsNothing);
+    expect(find.byTooltip(label), findsOneWidget);
+    final finder = statusIcon(label);
+    final widget = tester.widget<Icon>(finder);
+    expect(widget.icon, icon);
+    expect(widget.size, lessThanOrEqualTo(14));
+    expect(widget.color!.a, inExclusiveRange(0.0, 1.0));
+    final time = tester.getRect(find.textContaining(RegExp(r'^\d\d:\d\d$')));
+    final status = tester.getRect(finder);
+    expect(status.left - time.right, inInclusiveRange(2.0, 6.0));
+    expect(status.center.dy, closeTo(time.center.dy, 0.5));
+  }
 
   test('delivery clock orders retries within one message revision only', () {
     final expired = progress(MessageDelivery.expiredUnconfirmed, 30);
@@ -172,45 +192,49 @@ void main() {
         final stored = progress(MessageDelivery.placed, 40);
         service.messages.add(sent);
         await showChat(tester, TargetPlatform.android);
-        final queued = find.text(russian ? 'В очереди' : 'Queued');
-        final unconfirmed = find.textContaining(
-          russian
-              ? 'Возможно, сообщение уже получено'
-              : 'recipient may already have this message',
-        );
-        expect(queued, findsOneWidget);
+        final queued = russian ? 'В очереди' : 'Queued';
+        final unconfirmed = russian
+            ? 'Срок отправки истёк без подтверждения. Возможно, сообщение уже получено.'
+            : 'The queue expired without confirmation. The recipient may already have this message.';
+        expectStatus(tester, queued, Icons.schedule_rounded);
         service.updates.add(MessageEvent(registered, edited: true));
         await tester.pumpAndSettle();
-        expect(
-          find.text(
-            russian
-                ? 'Зарегистрировано в каталоге'
-                : 'Registered in the directory',
-          ),
-          findsOneWidget,
+        expectStatus(
+          tester,
+          russian
+              ? 'Зарегистрировано в каталоге'
+              : 'Registered in the directory',
+          Icons.done_rounded,
         );
         service.messages[0] = expired;
         service.updates.add(MessageEvent(expired, edited: true));
         await tester.pumpAndSettle();
-        expect(unconfirmed, findsOneWidget);
-        expect(find.text('Не отправлено'), findsNothing);
-        expect(find.text('Not sent'), findsNothing);
+        expectStatus(tester, unconfirmed, Icons.help_outline_rounded);
+        expect(
+          statusIcon(russian ? 'Не отправлено' : 'Not sent'),
+          findsNothing,
+        );
+        expect(find.text(russian ? 'Переотправить' : 'Retry'), findsNothing);
+        await tester.tapAt(tester.getCenter(statusIcon(unconfirmed)));
+        await tester.pumpAndSettle();
+        expect(find.text(unconfirmed), findsOneWidget);
         await tester.tap(find.text(russian ? 'Переотправить' : 'Retry'));
         await tester.pumpAndSettle();
         expect(service.retried, ['sent']);
-        expect(unconfirmed, findsNothing);
-        expect(queued, findsOneWidget);
+        expect(statusIcon(unconfirmed), findsNothing);
+        expectStatus(tester, queued, Icons.schedule_rounded);
         for (final stale in [registered, expired]) {
           service.updates.add(MessageEvent(stale, edited: true));
         }
         await tester.pumpAndSettle();
-        expect(unconfirmed, findsNothing);
-        expect(queued, findsOneWidget);
+        expect(statusIcon(unconfirmed), findsNothing);
+        expectStatus(tester, queued, Icons.schedule_rounded);
         service.updates.add(MessageEvent(stored, edited: true));
         await tester.pumpAndSettle();
-        expect(
-          find.text(russian ? 'Копия размещена' : 'Copy stored'),
-          findsOneWidget,
+        expectStatus(
+          tester,
+          russian ? 'Копия размещена' : 'Copy stored',
+          Icons.cloud_done_outlined,
         );
         expect(find.text('Outgoing'), findsOneWidget);
       },
@@ -226,8 +250,8 @@ void main() {
     );
     service.updates.add(MessageEvent(progress(MessageDelivery.queued, 1)));
     await tester.pumpAndSettle();
-    expect(find.text('Копия размещена'), findsOneWidget);
-    expect(find.text('В очереди'), findsNothing);
+    expectStatus(tester, 'Копия размещена', Icons.cloud_done_outlined);
+    expect(statusIcon('В очереди'), findsNothing);
     expect(find.text('Outgoing'), findsOneWidget);
   });
 
@@ -238,6 +262,47 @@ void main() {
     await showChat(tester, TargetPlatform.android);
     expect(find.text('Outgoing'), findsOneWidget);
     expect(find.text('Копия размещена'), findsNothing);
+    expect(statusIcon('Копия размещена'), findsNothing);
+    expect(find.byTooltip('Копия размещена'), findsNothing);
+  });
+
+  testWidgets('a compact edited timestamp explains both icons on tap', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 740);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    service.messages.add(progress(MessageDelivery.placed, 40, revision: 1));
+    await showChat(tester, TargetPlatform.android);
+    final time = find.textContaining(RegExp(r'^\d\d:\d\d$'));
+    final edited = statusIcon('Изменено');
+    final placed = statusIcon('Копия размещена');
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('изменено · '), findsNothing);
+    expect(tester.getRect(edited).right, lessThan(tester.getRect(time).left));
+    expect(
+      tester.getRect(placed).left,
+      greaterThan(tester.getRect(time).right),
+    );
+    for (final icon in [edited, placed]) {
+      expect(
+        tester.getCenter(icon).dy,
+        closeTo(tester.getCenter(time).dy, 0.5),
+      );
+    }
+    const hint = 'Изменено · Копия размещена';
+    expect(find.text(hint, findRichText: true), findsNothing);
+    await tester.tap(time);
+    await tester.pumpAndSettle();
+    expect(find.text(hint, findRichText: true), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text(hint, findRichText: true), findsNothing);
+    await tester.longPress(time);
+    await tester.pumpAndSettle();
+    expect(find.text('Ответить'), findsOneWidget);
   });
 
   test('stored failure preserves status and attachments in JSON', () {
@@ -256,10 +321,11 @@ void main() {
         final failed = _failedMessage();
         service.messages.add(failed);
         await showChat(tester, platform);
-        expect(find.text('Не отправлено'), findsOneWidget);
+        expectStatus(tester, 'Не отправлено', Icons.error_outline_rounded);
         await tester.tapAt(tester.getCenter(find.text('Unsent message')));
         await tester.pumpAndSettle();
         expect(find.text('Удалить'), findsOneWidget);
+        expect(find.text('Не отправлено'), findsOneWidget);
         expect(find.text('Переотправить'), findsOneWidget);
         expect(find.text('Ответить'), findsNothing);
         await tester.tap(find.text('Удалить'));
@@ -280,17 +346,17 @@ void main() {
       final failed = _failedMessage();
       service.messages.add(failed);
       await showChat(tester, TargetPlatform.macOS);
-      await tester.tapAt(tester.getCenter(find.text('Не отправлено')));
+      await tester.tapAt(tester.getCenter(statusIcon('Не отправлено')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Переотправить'));
       await tester.pumpAndSettle();
       expect(service.retried, ['failed-id']);
       expect(find.text('Unsent message'), findsOneWidget);
-      expect(find.text('Не отправлено'), findsNothing);
+      expect(statusIcon('Не отправлено'), findsNothing);
       service.updates.add(MessageEvent(failed));
       await tester.pumpAndSettle();
       expect(find.text('Unsent message'), findsOneWidget);
-      expect(find.text('Не отправлено'), findsNothing);
+      expect(statusIcon('Не отправлено'), findsNothing);
     },
   );
 
@@ -307,7 +373,19 @@ void main() {
       await tester.tap(find.text(action));
       await tester.pumpAndSettle();
       expect(find.text('Unsent message'), findsOneWidget);
-      expect(find.text('Не отправлено'), findsOneWidget);
+      expectStatus(tester, 'Не отправлено', Icons.error_outline_rounded);
+      // Dismiss the retry notice and access the last bubble immediately.
+      final notice = find.byType(SnackBar);
+      expect(notice, findsOneWidget);
+      if (action == 'Переотправить') {
+        await tester.tap(
+          find.descendant(of: notice, matching: find.byIcon(Icons.close)),
+        );
+      } else {
+        await tester.pump(tester.widget<SnackBar>(notice).duration);
+      }
+      await tester.pumpAndSettle();
+      expect(notice, findsNothing);
     }
   });
 
@@ -321,7 +399,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(input).controller!.text, isEmpty);
     expect(find.text('Keep my text'), findsOneWidget);
-    expect(find.text('Не отправлено'), findsOneWidget);
+    expectStatus(tester, 'Не отправлено', Icons.error_outline_rounded);
     expect(find.text('recipient not found'), findsNothing);
   });
 

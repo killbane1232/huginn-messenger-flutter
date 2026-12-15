@@ -467,6 +467,52 @@ void main() {
   );
 
   test(
+    'queued reads observe ordered cache writes across database owners',
+    () async {
+      final a = FrontendDatabase(path: path);
+      final b = FrontendDatabase(path: '${directory.path}/./frontend.sqlite');
+      final operations = <Future<void>>[];
+      for (var i = 0; i < 12; i++) {
+        final value = '$i';
+        final write = {'value': value};
+        operations.add(a.writeCache('scope', write));
+        write['value'] = 'changed by caller';
+        operations.add(
+          b
+              .readCache('scope')
+              .then((snapshot) => expect(snapshot['value'], value)),
+        );
+      }
+      await Future.wait(operations);
+    },
+  );
+
+  test(
+    'a failed transaction rolls back without poisoning the shared queue',
+    () async {
+      final a = FrontendDatabase(path: path);
+      final b = FrontendDatabase(path: path);
+      await Future.wait([a.initialize(), b.initialize()]);
+      final db = sqlite3.open(path);
+      db.execute('''
+      CREATE TRIGGER reject_bad_key BEFORE INSERT ON frontend_cache
+      WHEN NEW.key = 'reject'
+      BEGIN SELECT RAISE(ABORT, 'expected test failure'); END
+    ''');
+      db.close();
+      final failed = expectLater(
+        a.writeCache('scope', {'partial': 'bad', 'reject': 'value'}),
+        throwsA(isA<SqliteException>()),
+      );
+      final followUp = b.writeCache('scope', {'retry': 'ok'});
+      await Future.wait([failed, followUp]);
+      expect(await a.readCache('scope'), {'retry': 'ok'});
+      await a.writeCache('scope', {'retry': 'again'});
+      expect(await b.readCache('scope'), {'retry': 'again'});
+    },
+  );
+
+  test(
     'concurrent initialization and cache writes never replace sticker data',
     () async {
       final a = FrontendDatabase(path: path);

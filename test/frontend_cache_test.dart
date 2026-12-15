@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,16 @@ import 'package:huginn_messenger/src/models/peer.dart';
 import 'package:huginn_messenger/src/services/frontend_cache.dart';
 import 'package:huginn_messenger/src/services/frontend_database.dart';
 import 'package:sqlite3/sqlite3.dart';
+
+class RecordingDatabase extends FrontendDatabase {
+  RecordingDatabase({required super.path});
+  final writes = <List<String>>[];
+  @override
+  Future<void> writeCache(String scope, Map<String, String> values) {
+    writes.add(values.keys.toList());
+    return super.writeCache(scope, values);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -178,6 +189,67 @@ void main() {
     },
   );
 
+  ChatMessage message(String id) => ChatMessage(
+    msgId: id,
+    from: 'sender',
+    chatId: id,
+    text: 'row $id',
+    timestamp: DateTime.utc(2026),
+  );
+
+  test(
+    'legacy preview maps split atomically and removed messages stay removed after restart',
+    () async {
+      await db.writeCache('old', {
+        'previews': jsonEncode({'a': message('a'), 'b': message('b')}),
+      });
+      await cache.open('old');
+      expect(cache.previews.keys, unorderedEquals(['a', 'b']));
+      await cache.flush();
+      final rows = await db.readCache('old');
+      expect(rows['previews'], '{}');
+      expect(rows['preview:a'], isNotNull);
+      cache.previews.remove('a');
+      cache.savePreview('a');
+      await cache.flush();
+      expect((await db.readCache('old')).containsKey('preview:a'), isFalse);
+      await cache.open('old');
+      expect(cache.previews.keys, ['b']);
+    },
+  );
+
+  for (final count in [100, 1000]) {
+    test(
+      '$count previews use one batch, editing a single preview writes one row',
+      () async {
+        final recorder = RecordingDatabase(path: path);
+        final records = FrontendCache(recorder);
+        await records.open('many');
+        for (var i = 0; i < count; i++) {
+          final id = 'chat$i';
+          records.previews[id] = message(id);
+          records.savePreview(id);
+        }
+        await records.flush();
+        expect(recorder.writes.single, hasLength(count));
+        recorder.writes.clear();
+        records.savePreview('chat0');
+        await records.flush();
+        expect(recorder.writes, isEmpty);
+        records.previews['chat0'] = message('edited');
+        records.savePreview('chat0');
+        await records.flush();
+        expect(recorder.writes, [
+          ['preview:chat0'],
+        ]);
+        await records.open('many');
+        expect(records.previews, hasLength(count));
+        expect(records.previews['chat0']!.text, 'row edited');
+        records.dispose();
+      },
+    );
+  }
+
   test(
     'rapid updates persist the latest complete snapshot and deletion',
     () async {
@@ -219,12 +291,14 @@ void main() {
       expect(previous.filePaths, isEmpty);
       sqlite.execute('DROP TRIGGER fail_cache');
       sqlite.close();
-      cache.save();
+      cache.unreadChats.add('after-failure');
+      cache.saveUnread();
       await cache.flush();
       expect(cache.lastError, isNull);
       await previous.open('first-profile');
       expect(previous.hiddenChats, {'original', 'new'});
       expect(previous.filePaths['file'], '/downloads/new');
+      expect(previous.unreadChats, {'after-failure'});
       expect(await db.load(), hasLength(11));
       previous.dispose();
     },

@@ -155,10 +155,10 @@ class MessengerService {
         ..clear()
         ..addAll(hidden);
       for (final id in hidden) {
-        _cache.previews.remove(id);
+        forgetMessagePreview(id);
         markChatRead(id);
       }
-      _cache.save();
+      _cache.saveHidden();
     } catch (_) {
       // Keep the last known state if the native store is temporarily unavailable.
     }
@@ -175,9 +175,9 @@ class MessengerService {
       if (result['status'] != 'ok') return false;
       _hiddenChatIds.add(chatId);
       chatDraft(chatId).clear();
-      _cache.previews.remove(chatId);
+      forgetMessagePreview(chatId);
       markChatRead(chatId);
-      _cache.save();
+      _cache.saveHidden();
       return true;
     } catch (_) {
       return false;
@@ -205,7 +205,7 @@ class MessengerService {
       _cache.groups = (jsonDecode(r) as List)
           .map((e) => GroupChat.fromJson(e as Map<String, dynamic>))
           .toList();
-      _cache.save();
+      _cache.saveGroups();
       return List.unmodifiable(_cache.groups);
     } catch (_) {
       return List.unmodifiable(_cache.groups);
@@ -219,7 +219,7 @@ class MessengerService {
       _lastPeers = (jsonDecode(r) as List)
           .map((e) => Peer.fromJson(e as Map<String, dynamic>))
           .toList();
-      _cache.save();
+      _cache.savePeers();
       return List.unmodifiable(_lastPeers);
     } catch (_) {
       return List.unmodifiable(_lastPeers);
@@ -519,7 +519,7 @@ class MessengerService {
             .map((e) => Peer.fromJson(e as Map<String, dynamic>))
             .toList();
         _lastPeers = list;
-        _cache.save();
+        _cache.savePeers();
         _peersCtrl.add(list);
         _eventCtrl.add(PeersEvent(list));
       } else if ((type == 'message' || type == 'message_edited') &&
@@ -528,7 +528,9 @@ class MessengerService {
         if (!msg.isHidden && !_deletedMessageIds.contains(msg.msgId)) {
           _rememberFilePaths([msg]);
           if (msg.chatId.isNotEmpty) {
-            if (type != 'message_edited') _hiddenChatIds.remove(msg.chatId);
+            if (type != 'message_edited' && _hiddenChatIds.remove(msg.chatId)) {
+              _cache.saveHidden();
+            }
             rememberMessagePreview(msg.chatId, msg);
           }
           if (type != 'message_edited') markMessageUnread(msg);
@@ -542,7 +544,7 @@ class MessengerService {
         final senderId = m['sender_id'] as String? ?? '';
         if (fileId.isNotEmpty && filePath.isNotEmpty) {
           _filePaths[fileId] = filePath;
-          _cache.save();
+          _cache.saveFilePaths();
           _eventCtrl.add(
             FileReadyEvent(
               fileId: fileId,
@@ -592,7 +594,7 @@ class MessengerService {
         _lastPeers = (jsonDecode(json) as List)
             .map((e) => Peer.fromJson(e as Map<String, dynamic>))
             .toList();
-        _cache.save();
+        _cache.savePeers();
         _peersCtrl.add(_lastPeers);
       } catch (_) {}
     }
@@ -872,6 +874,7 @@ class MessengerService {
     final result = jsonDecode(response) as Map<String, dynamic>;
     if (result['status'] != 'ok') return false;
     _deletedMessageIds.add(msgId);
+    _cache.saveDeleted();
     forgetMessagePreview(chatId);
     _eventCtrl.add(MessageDeletedEvent(chatId, msgId));
     return true;
@@ -1001,7 +1004,7 @@ class MessengerService {
       }
       if (runtimeGeneration == generation && removed.isNotEmpty) {
         _eventCtrl.add(FilesRemovedEvent(removed));
-        _cache.save();
+        _cache.saveFilePaths();
         await _cache.flush();
       }
     }
@@ -1097,7 +1100,7 @@ class MessengerService {
       return;
     }
     if (_cache.unreadChats.add(message.chatId)) {
-      _cache.save();
+      _cache.saveUnread();
       _eventCtrl.add(ChatReadStateChangedEvent(message.chatId));
     }
   }
@@ -1134,7 +1137,7 @@ class MessengerService {
 
   void markChatRead(String chatId) {
     if (_cache.unreadChats.remove(chatId)) {
-      _cache.save();
+      _cache.saveUnread();
       _eventCtrl.add(ChatReadStateChangedEvent(chatId));
     }
   }
@@ -1156,12 +1159,13 @@ class MessengerService {
       return;
     }
     _cache.previews[chatId] = message;
-    _cache.save();
+    _cache.savePreview(chatId);
   }
 
   void forgetMessagePreview(String chatId) {
-    _cache.previews.remove(chatId);
-    _cache.save();
+    if (_cache.previews.remove(chatId) != null) {
+      _cache.savePreview(chatId);
+    }
   }
 
   void _rememberFilePaths(
@@ -1172,8 +1176,10 @@ class MessengerService {
     for (final message in messages) {
       for (final file in message.files) {
         if (file.fileId.isNotEmpty && file.filePath.isNotEmpty) {
-          _filePaths[file.fileId] = file.filePath;
-          changed = true;
+          if (_filePaths[file.fileId] != file.filePath) {
+            _filePaths[file.fileId] = file.filePath;
+            changed = true;
+          }
         } else if (history && _filePaths.remove(file.fileId) != null) {
           // History is resolved by the core. A missing path invalidates an
           // old thumbnail, even if another download now has the same name.
@@ -1181,7 +1187,7 @@ class MessengerService {
         }
       }
     }
-    if (changed) _cache.save();
+    if (changed) _cache.saveFilePaths();
   }
 
   bool markMessageForNotification(String key) {
@@ -1196,6 +1202,6 @@ class MessengerService {
     if (additions.isEmpty) return;
     notified.addAll(additions);
     if (notified.length > 256) notified.removeRange(0, notified.length - 256);
-    _cache.save();
+    _cache.saveNotifications();
   }
 }

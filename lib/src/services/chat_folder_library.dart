@@ -17,8 +17,7 @@ class DatabaseChatFolderStore implements ChatFolderStore {
 
   @override
   Future<List<ChatFolder>> load(String scope) async {
-    final values = await database.readCache(scope);
-    final encoded = values['chat_folders'];
+    final encoded = await database.readCacheEntry(scope, 'chat_folders');
     if (encoded == null) return [];
     final json = jsonDecode(encoded);
     if (json is! Map<String, dynamic> ||

@@ -227,6 +227,21 @@ class FrontendDatabase implements StickerStore {
     );
   }
 
+  Future<String?> readCacheEntry(String scope, String key) => _run(
+    (path) => Isolate.run(() {
+      final db = _open(path);
+      try {
+        return db.select(
+              'SELECT value FROM frontend_cache WHERE scope = ? AND key = ?',
+              [scope, key],
+            ).firstOrNull?['value']
+            as String?;
+      } finally {
+        db.close();
+      }
+    }),
+  );
+
   Future<Map<String, String>> readCache(String scope) async {
     return _run(
       (path) => Isolate.run(() {
@@ -256,12 +271,21 @@ class FrontendDatabase implements StickerStore {
             final insert = db.prepare('''
             INSERT INTO frontend_cache (scope, key, value) VALUES (?, ?, ?)
             ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value
+            WHERE value <> excluded.value
           ''');
+            final remove = db.prepare(
+              'DELETE FROM frontend_cache WHERE scope = ? AND key = ?',
+            );
             try {
               for (final entry in snapshot.entries) {
-                insert.execute([scope, entry.key, entry.value]);
+                if (entry.key.startsWith('preview:') && entry.value == 'null') {
+                  remove.execute([scope, entry.key]);
+                } else {
+                  insert.execute([scope, entry.key, entry.value]);
+                }
               }
             } finally {
+              remove.close();
               insert.close();
             }
           });

@@ -109,6 +109,48 @@ void main() {
     },
   );
 
+  for (final russian in [false, true]) {
+    testWidgets(
+      'storage distinguishes fixed file retention and editable message TTL, ru=$russian',
+      (tester) async {
+        await service.appearanceSettings.update(locale: russian ? 'ru' : 'en');
+        await show(
+          tester,
+          russian ? const Size(350, 690) : const Size(1120, 800),
+        );
+        await select(tester, 'storage');
+        final period = find.textContaining(russian ? '365 дней' : '365 days');
+        expect(period, findsOneWidget);
+        expect(
+          find.textContaining(russian ? '«Избранном»' : 'Saved Messages'),
+          findsOneWidget,
+        );
+        final dropdown = find.byType(DropdownButtonFormField<String>);
+        expect(dropdown, findsOneWidget);
+        await tester.ensureVisible(dropdown);
+        expect(
+          find.text(
+            russian ? 'Срок хранения частей сообщений' : 'Message chunk TTL',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text(russian ? '1 месяц' : '1 month'), findsOneWidget);
+        await tester.tap(dropdown);
+        await tester.pumpAndSettle();
+        expect(find.text(russian ? '1 неделя' : '1 week'), findsWidgets);
+        await tester.tap(find.text(russian ? '1 день' : '1 day').last);
+        await tester.pumpAndSettle();
+        final save = find.text(russian ? 'Сохранить' : 'Save');
+        await tester.ensureVisible(save);
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        expect(service.value.chunkTtl, '1d');
+        expect(period, findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('desktop changes live theme, menu color and selected language', (
     tester,
   ) async {

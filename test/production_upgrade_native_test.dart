@@ -59,6 +59,12 @@ Future<void> _writePreviousRelease(String dbPath, File manifest) async {
         int Function(Pointer<Utf8>, Pointer<Utf8>)
       >('messenger_create_with_config');
   const login = 'release-upgrade-fixture';
+  final previousDay = DateTime.now().toUtc().subtract(const Duration(days: 1));
+  final timedStart = DateTime.utc(
+    previousDay.year,
+    previousDay.month,
+    previousDay.day,
+  );
   final config = jsonEncode({
     'username': login,
     'muninn': 'http://127.0.0.1:1',
@@ -122,11 +128,35 @@ Future<void> _writePreviousRelease(String dbPath, File manifest) async {
         'username': login,
         'group': group,
         'keyFingerprint': _keyFingerprint(dbPath),
+        'timedStart': timedStart.millisecondsSinceEpoch ~/ 1000,
       }),
     );
   } finally {
     service.dispose();
     await bridge.messengerDestroyAsync(handle);
+  }
+
+  // Seed the actual release schema only after the old core has stopped.
+  // The old timestamp makes immediate expiry at upgrade observable.
+  final db = sqlite3.open(dbPath);
+  try {
+    for (final (id, created, seconds) in [
+      ('legacy-untimed', DateTime.utc(2020), 0),
+      ('legacy-timed', timedStart, const Duration(days: 7).inSeconds),
+    ]) {
+      db.execute(
+        'INSERT INTO chunks(file_id,chunk_index,data,created_at,ttl_seconds) '
+        'VALUES (?,0,?,?,?)',
+        [
+          id,
+          [1, 2, 3],
+          created.toIso8601String(),
+          seconds,
+        ],
+      );
+    }
+  } finally {
+    db.close();
   }
 }
 
@@ -162,6 +192,8 @@ void main() {
       final store = await RnsSettingsStore.open();
       expect(await store.load(), isNull);
       const destination = 'rns://0123456789abcdef0123456789abcdef';
+      final upgradeStarted = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      int? migratedAt;
       Future<void> verify() async {
         expect(service.currentUserId, matches(RegExp(r'^[0-9a-f]{32}$')));
         expect(_keyFingerprint(dbPath), baseline['keyFingerprint']);
@@ -169,6 +201,39 @@ void main() {
         expect(service.config.hasRnsConnection, isTrue);
         expect(service.config.muninnAddr, destination);
         expect(service.config.chunkTtl, '1m');
+        final db = sqlite3.open(dbPath, mode: OpenMode.readOnly);
+        try {
+          final migrated = db
+              .select(
+                "SELECT ttl_seconds, unixepoch(created_at) AS started "
+                "FROM chunks WHERE file_id='legacy-untimed'",
+              )
+              .single;
+          expect(migrated['ttl_seconds'], const Duration(days: 365).inSeconds);
+          expect(
+            migrated['started'],
+            inInclusiveRange(
+              upgradeStarted,
+              DateTime.now().millisecondsSinceEpoch ~/ 1000,
+            ),
+          );
+          migratedAt ??= migrated['started'] as int;
+          expect(
+            migrated['started'],
+            migratedAt,
+            reason: 'Restart must not renew retention.',
+          );
+          final timed = db
+              .select(
+                "SELECT ttl_seconds, unixepoch(created_at) AS started "
+                "FROM chunks WHERE file_id='legacy-timed'",
+              )
+              .single;
+          expect(timed['ttl_seconds'], const Duration(days: 7).inSeconds);
+          expect(timed['started'], baseline['timedStart']);
+        } finally {
+          db.close();
+        }
         expect(
           await File('${directory.path}/documents/huginn-rns.db').exists(),
           isFalse,

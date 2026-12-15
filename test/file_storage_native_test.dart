@@ -108,16 +108,46 @@ void main() {
       db.select("SELECT file_id FROM chunks WHERE file_id = 'relay'"),
       hasLength(1),
     );
+    // The FFI request has one explicit TTL for delivery. It must not
+    // shorten attachment retention, even when both share one message.
+    const day = Duration(days: 1);
+    const year = Duration(days: 365);
+    final group = await service.createGroup('retention');
+    final queued = await service.sendAttachment(
+      group!.uid,
+      'caption',
+      original.path,
+      ttl: day.inSeconds,
+    );
+    expect(queued.status, SendStatus.queued);
+    final queuedFileId = queued.message!.files.single.fileId;
+    final queuedRows = db.select(
+      'SELECT file_id, ttl_seconds FROM pending_chunks WHERE file_id IN (?, ?)',
+      [queued.messageId, queuedFileId],
+    );
+    Set<int> ttlFor(String id) => {
+      for (final row in queuedRows)
+        if (row['file_id'] == id) row['ttl_seconds'] as int,
+    };
+    expect(ttlFor(queued.messageId), {day.inSeconds});
+    expect(ttlFor(queuedFileId), {year.inSeconds});
+
     // Saved Messages reconstructs a genuine managed download from the
     // encrypted chunks without network access or forged deletion receipts.
     final sent = await service.sendAttachment(
       savedMessagesChatId,
       'saved file',
       original.path,
+      ttl: day.inSeconds,
     );
     expect(sent.status, SendStatus.queued);
     final meta = sent.message!.files.single;
     final id = meta.fileId;
+    final stored = db.select(
+      'SELECT DISTINCT ttl_seconds FROM chunks WHERE file_id = ?',
+      [id],
+    );
+    expect(stored.single['ttl_seconds'], year.inSeconds);
 
     Future<StoredFile> completed() async {
       for (var i = 0; i < 200; i++) {

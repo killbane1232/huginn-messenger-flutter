@@ -1,6 +1,8 @@
 class AppConfig {
   String username;
   String muninnAddr;
+
+  /// Delivery TTL for message chunks. The core sets file retention separately.
   String chunkTtl;
   String dbPath;
   String rnsConfig;

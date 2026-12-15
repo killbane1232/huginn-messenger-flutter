@@ -39,6 +39,24 @@ void main() {
       expect(identity, isNotEmpty);
       expect(await config.readAsString(), saved.toReticulumConfig());
 
+      // Simulate another Flutter engine claiming this database. Validation
+      // must precede replace_existing so the old session remains usable.
+      final typo = Directory('${root.path}/typo');
+      for (final invalid in ['${typo.path}/config', root.path]) {
+        expect(
+          await messengerCreateAsync(
+            'replacement',
+            saved.address,
+            dbPath,
+            '1w',
+            rnsConfig: invalid,
+          ),
+          lessThan(0),
+        );
+        expect(messengerGetMe(service.runtimeGeneration), contains(identity!));
+      }
+      expect(await typo.exists(), isFalse);
+
       await config.delete();
       expect(await service.setUsername('alice'), isTrue);
       expect(await config.readAsString(), saved.toReticulumConfig());

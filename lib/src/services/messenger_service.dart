@@ -16,6 +16,7 @@ import '../models/send_result.dart';
 import '../ffi/messenger_bridge.dart' as bridge;
 import 'event_poller.dart';
 import 'active_chat.dart';
+import 'chat_draft.dart';
 import 'frontend_cache.dart';
 import 'chat_folder_library.dart';
 import 'frontend_database.dart';
@@ -37,6 +38,9 @@ class MessengerService {
 
   final FrontendDatabase frontendDatabase;
   final activeChat = ActiveChat();
+  final drafts = ChatDrafts();
+  ChatDraft chatDraft(String chatId) => drafts.forChat(this, chatId);
+  Future<bool> canReadDraftFile(DraftFile file) => file.canRead();
   late final AppearanceSettings appearanceSettings = AppearanceSettings(
     frontendDatabase,
   );
@@ -149,6 +153,7 @@ class MessengerService {
               as Map<String, dynamic>;
       if (result['status'] != 'ok') return false;
       _hiddenChatIds.add(chatId);
+      chatDraft(chatId).clear();
       _cache.previews.remove(chatId);
       markChatRead(chatId);
       _cache.save();
@@ -400,6 +405,7 @@ class MessengerService {
   void dispose() {
     unawaited(RnsMulticast.setEnabled(false));
     activeChat.dispose();
+    drafts.dispose();
     stickers.dispose();
     chatFolders.dispose();
     messageInputSettings.dispose();
@@ -508,6 +514,7 @@ class MessengerService {
         _currentUserId = data['id'] as String?;
         _currentPeerKey = data['peer_key'] as String?;
         _currentUsername = data['username'] as String?;
+        drafts.accountChanged();
         return data['legacy_peer_id'] as String?;
       } catch (_) {}
     }

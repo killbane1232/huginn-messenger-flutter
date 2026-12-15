@@ -171,7 +171,11 @@ void main() {
       'SELECT ?,login,sender_login,?,data,created_at FROM messages WHERE message_uid=?',
       ['shared-message', 'group-b', sent.messageId],
     );
+    service.chatDraft('group-a').input.text = 'remove this draft';
+    service.chatDraft('group-b').input.text = 'keep this draft';
     expect(service.deleteChat('group-a'), isTrue);
+    expect(service.chatDraft('group-a').empty, isTrue);
+    expect(service.chatDraft('group-b').input.text, 'keep this draft');
     expect((await service.storedFile(id))!.referenced, isTrue);
     expect(service.deleteChat('group-b'), isTrue);
     final detached = await service.storedFile(id);

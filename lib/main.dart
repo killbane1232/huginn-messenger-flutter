@@ -19,6 +19,7 @@ import 'src/widgets/forward_picker.dart';
 import 'src/widgets/attachment_progress.dart';
 import 'src/widgets/attachment_details.dart';
 import 'src/services/attachment_batch.dart';
+import 'src/services/chat_draft.dart';
 import 'src/widgets/app_updates_section.dart';
 import 'src/widgets/app_update_coordinator.dart';
 import 'src/services/app_update_monitor.dart';
@@ -1731,7 +1732,7 @@ class _InviteDialogState extends State<_InviteDialog> {
   }
 }
 
-class ChatScreen extends StatefulWidget {
+class ChatScreen extends StatelessWidget {
   final MessengerService service;
   final String peerId;
   final String peerName;
@@ -1745,13 +1746,35 @@ class ChatScreen extends StatefulWidget {
   });
 
   @override
-  State<ChatScreen> createState() => _ChatScreenState();
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: service.drafts,
+    builder: (_, _) {
+      final draft = service.chatDraft(peerId);
+      // A different chat or account must start with new history, selection,
+      // undo stack, focus and outstanding callbacks.
+      return _ChatView(key: ObjectKey(draft), screen: this, draft: draft);
+    },
+  );
+}
+
+class _ChatView extends StatefulWidget {
+  const _ChatView({super.key, required this.screen, required this.draft});
+  final ChatScreen screen;
+  final ChatDraft draft;
+  MessengerService get service => screen.service;
+  String get peerId => screen.peerId;
+  String get peerName => screen.peerName;
+  bool get isGroup => screen.isGroup;
+
+  @override
+  State<_ChatView> createState() => _ChatScreenState();
 }
 
 enum _MessageAction { edit, reply, forward, copy, createSticker, delete, retry }
 
-class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
-  final _msgCtrl = TextEditingController();
+class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
+  ChatDraft get _draft => widget.draft;
+  TextEditingController get _msgCtrl => _draft.input;
   final _msgFocus = FocusNode();
   final _scrollCtrl = ScrollController(keepScrollOffset: false);
   List<ChatMessage> _msgs = [];
@@ -1762,9 +1785,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   int _loadedOlderCount = 0;
   static const int _pageSize = 64;
   StreamSubscription<AppEvent>? _eventSub;
-  final List<_AttachedFile> _attachedFiles = [];
+  List<DraftFile> get _attachedFiles => _draft.files;
   bool _picking = false;
-  AttachmentBatch? _sending;
+  bool _covered = false;
+  AttachmentBatch? _otherBatch;
+  AttachmentBatch? get _sending => _draft.sending ?? _otherBatch;
+  bool get _blocked =>
+      _sending != null || _picking || _draft.checking || _draft.unavailable;
   String _t(String en, String ru) =>
       widget.service.appearanceSettings.text(en, ru);
 
@@ -1781,7 +1808,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       );
   }
 
-  ChatMessage? _replyingTo;
+  ChatMessage? get _replyingTo => _draft.reply;
   final Set<String> _deletedMessageIds = {};
 
   Future<bool> _openMessageLink(String url) async {
@@ -1808,6 +1835,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _draft.addListener(_draftChanged);
+    unawaited(_draft.checkFiles(opening: true));
     _loadInitial();
     _eventSub = widget.service.events.listen(_onEvent);
     _scrollCtrl.addListener(_onScroll);
@@ -1817,27 +1846,30 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _updateChatVisibility();
-    // Subscribe to route visibility, including returning from another chat.
-    if (ModalRoute.isCurrentOf(context) ?? true) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _markReadIfVisible());
+    // A previous route can remain mounted while a linked chat is in front.
+    final covered = !(ModalRoute.isCurrentOf(context) ?? true);
+    if (!covered) {
+      final returning = _covered;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _markReadIfVisible();
+        if (returning && !_picking) unawaited(_draft.checkFiles());
+      });
     }
+    _covered = covered;
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _updateChatVisibility();
-    if (state == AppLifecycleState.resumed) _markReadIfVisible();
+    if (state == AppLifecycleState.resumed) {
+      _markReadIfVisible();
+      if (!_picking) unawaited(_draft.checkFiles());
+    }
   }
 
-  @override
-  void didUpdateWidget(ChatScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.service != widget.service ||
-        oldWidget.peerId != widget.peerId) {
-      _sending?.stopping = true;
-      oldWidget.service.activeChat.hide(this);
-      _updateChatVisibility();
-    }
+  void _draftChanged() {
+    if (mounted) setState(() {});
   }
 
   void _updateChatVisibility() {
@@ -1863,8 +1895,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.service.activeChat.hide(this);
-    _sending?.stopping = true;
-    _msgCtrl.dispose();
+    _otherBatch?.stopping = true;
+    _draft.removeListener(_draftChanged);
+    _draft.detach();
     _msgFocus.dispose();
     _scrollCtrl.dispose();
     _eventSub?.cancel();
@@ -1884,7 +1917,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _send() async {
-    if (_sending != null || _picking) return;
+    if (_blocked) return;
     _msgFocus.requestFocus();
     // Keep the composer active after clearing a reply or attachment rebuilds
     // the input area, including sends from Enter and the soft keyboard.
@@ -1905,10 +1938,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         replyToMessageId: _replyingTo?.msgId,
       );
       if (ok) {
-        _msgCtrl.clear();
-        if (_replyingTo != null) {
-          setState(() => _replyingTo = null);
-        }
+        _draft.clear();
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1921,27 +1951,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return;
     }
 
-    final draft = _msgCtrl.text;
-    final reply = _replyingTo;
-    final selected = List.of(_attachedFiles);
-    final batch = AttachmentBatch([
-      for (final f in selected)
-        AttachmentTransfer(
-          FileMeta(fileId: '', filename: f.name, filePath: f.path),
-          text,
-          replyTo: reply?.msgId,
-        ),
-    ]);
-    if (!await _sendBatch(widget.peerId, batch)) return;
-    setState(() {
-      for (final (index, item) in batch.items.indexed) {
-        if (item.persisted) _attachedFiles.remove(selected[index]);
-      }
-      if (_attachedFiles.isEmpty) {
-        if (_msgCtrl.text == draft) _msgCtrl.clear();
-        if (identical(_replyingTo, reply)) _replyingTo = null;
-      }
-    });
+    final generation = widget.service.runtimeGeneration;
+    final batch = await _draft.send(widget.service, text);
+    if (!mounted || generation != widget.service.runtimeGeneration) return;
     final unsent = batch.items.where((item) => !item.persisted).toList();
     _notice(
       [
@@ -1971,9 +1983,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final service = widget.service;
     final generation = service.runtimeGeneration;
     try {
-      await batch.run(service, target, () => setState(() => _sending = batch));
+      await batch.run(
+        service,
+        target,
+        () => setState(() => _otherBatch = batch),
+      );
     } finally {
-      if (mounted) setState(() => _sending = null);
+      if (mounted) setState(() => _otherBatch = null);
     }
     return mounted && service.runtimeGeneration == generation;
   }
@@ -1988,7 +2004,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       replyToMessageId: _replyingTo?.msgId,
     );
     if (ok && _replyingTo != null) {
-      setState(() => _replyingTo = null);
+      _draft.reply = null;
     }
     if (!ok && mounted) {
       ScaffoldMessenger.of(
@@ -2024,7 +2040,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _startReply(ChatMessage message) {
-    setState(() => _replyingTo = message);
+    _draft.reply = message;
     _msgFocus.requestFocus();
   }
 
@@ -2268,9 +2284,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       final files = [
         for (final file in result.files)
           if (file.path != null && file.path!.trim().isNotEmpty)
-            _AttachedFile(path: file.path!, name: file.name),
+            DraftFile(path: file.path!, name: file.name),
       ];
-      setState(() => _attachedFiles.addAll(files));
+      _draft.addFiles(files);
       final skipped = result.files.length - files.length;
       if (skipped > 0) {
         _notice(
@@ -2294,8 +2310,31 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _removeFile(int index) {
-    setState(() => _attachedFiles.removeAt(index));
+  Future<void> _discardDraft() async {
+    if (_picking || _sending != null || _draft.empty) return;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(_t('Discard draft?', 'Сбросить черновик?')),
+        content: Text(
+          _t(
+            'Clear the text, reply and selected attachments in this chat? Files on this device are kept.',
+            'Убрать текст, цитату и выбранные вложения из этого чата? Файлы останутся на устройстве.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(_t('Cancel', 'Отмена')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(_t('Discard', 'Сбросить')),
+          ),
+        ],
+      ),
+    );
+    if (mounted && discard == true && _sending == null) _draft.clear();
   }
 
   void _invite() {
@@ -2469,7 +2508,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       final previousCount = _msgs.length;
       _msgs.removeWhere((message) => message.msgId == msgId);
       _loadedOlderCount -= previousCount - _msgs.length;
-      if (_replyingTo?.msgId == msgId) _replyingTo = null;
+      if (_replyingTo?.msgId == msgId) _draft.reply = null;
     });
   }
 
@@ -2590,6 +2629,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         centerTitle: false,
         bottom: MuninnConnectionIndicator(service: widget.service),
         actions: [
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _msgCtrl,
+            builder: (_, _, _) => _draft.empty
+                ? const SizedBox.shrink()
+                : IconButton(
+                    tooltip: _t('Discard draft', 'Сбросить черновик'),
+                    icon: const Icon(Icons.delete_sweep_outlined),
+                    onPressed: _picking || _sending != null
+                        ? null
+                        : _discardDraft,
+                  ),
+          ),
           DownloadsButton(service: widget.service),
           if (!widget.isGroup && widget.peerId != savedMessagesChatId)
             IconButton(
@@ -3027,6 +3078,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Widget _attachedFilesBar(ColorScheme colorScheme) {
+    // Surface inaccessible items even when the horizontal list is long.
+    // Keep the original selection order when dispatching the files.
+    final visible = _draft.unavailable
+        ? [
+            ..._attachedFiles.where((file) => file.unavailable),
+            ..._attachedFiles.where((file) => !file.unavailable),
+          ]
+        : _attachedFiles;
     return Container(
       height: 52,
       padding: const EdgeInsets.only(left: 8),
@@ -3038,16 +3097,37 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ),
       child: ListView.builder(
         scrollDirection: Axis.horizontal,
-        itemCount: _attachedFiles.length,
+        itemCount: visible.length,
         itemBuilder: (_, i) {
-          final f = _attachedFiles[i];
+          final f = visible[i];
           return Padding(
             padding: const EdgeInsets.only(right: 6, top: 8, bottom: 8),
             child: InputChip(
-              avatar: const Icon(Icons.insert_drive_file, size: 16),
-              label: Text(f.name, style: const TextStyle(fontSize: 13)),
+              avatar: Icon(
+                _draft.checking
+                    ? Icons.hourglass_top_outlined
+                    : f.unavailable
+                    ? Icons.error_outline
+                    : Icons.insert_drive_file,
+                size: 16,
+              ),
+              backgroundColor: f.unavailable
+                  ? colorScheme.errorContainer
+                  : null,
+              label: Text(
+                f.unavailable
+                    ? _t('${f.name} · Unavailable', '${f.name} · Недоступен')
+                    : f.name,
+                style: const TextStyle(fontSize: 13),
+              ),
+              tooltip: f.unavailable
+                  ? _t('Check file again', 'Проверить файл снова')
+                  : null,
+              onPressed: f.unavailable && !_draft.checking
+                  ? _draft.checkFiles
+                  : null,
               deleteIcon: const Icon(Icons.close, size: 16),
-              onDeleted: _sending != null ? null : () => _removeFile(i),
+              onDeleted: _sending != null ? null : () => _draft.removeFile(f),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(20),
               ),
@@ -3120,7 +3200,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     icon: const Icon(Icons.close, size: 18),
                     tooltip: 'Cancel reply',
                     visualDensity: VisualDensity.compact,
-                    onPressed: () => setState(() => _replyingTo = null),
+                    onPressed: () => _draft.reply = null,
                   ),
                 ],
               ),
@@ -3189,7 +3269,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               const SizedBox(width: 4),
               TextFieldTapRegion(
                 child: FilledButton(
-                  onPressed: _picking || _sending != null ? null : _send,
+                  onPressed: _blocked ? null : _send,
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(46, 46),
                     padding: const EdgeInsets.all(0),
@@ -3206,12 +3286,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ),
     );
   }
-}
-
-class _AttachedFile {
-  final String path;
-  final String name;
-  _AttachedFile({required this.path, required this.name});
 }
 
 enum _SettingsSection {

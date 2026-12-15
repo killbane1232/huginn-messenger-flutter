@@ -32,38 +32,40 @@ DynamicLibrary _load() {
 
 final DynamicLibrary _lib = _load();
 
-typedef _CreateNative = Int64 Function(Pointer<Utf8>, Pointer<Utf8>);
+// The exported handle is C.long in every bridge entry point, including
+// send, retry and callback registration. Long is 32 bits on armv7 and x86.
+typedef _CreateNative = Long Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _CreateDart = int Function(Pointer<Utf8>, Pointer<Utf8>);
 
-typedef _TwoStrNative = Pointer<Utf8> Function(Int64, Pointer<Utf8>);
+typedef _TwoStrNative = Pointer<Utf8> Function(Long, Pointer<Utf8>);
 typedef _TwoStrDart = Pointer<Utf8> Function(int, Pointer<Utf8>);
 
 typedef _ThreeStrNative =
-    Pointer<Utf8> Function(Int64, Pointer<Utf8>, Pointer<Utf8>);
+    Pointer<Utf8> Function(Long, Pointer<Utf8>, Pointer<Utf8>);
 typedef _ThreeStrDart =
     Pointer<Utf8> Function(int, Pointer<Utf8>, Pointer<Utf8>);
 
-typedef _DestroyNative = Void Function(Int64);
+typedef _DestroyNative = Void Function(Long);
 typedef _DestroyDart = void Function(int);
 
-typedef _StrFnNative = Pointer<Utf8> Function(Int64);
+typedef _StrFnNative = Pointer<Utf8> Function(Long);
 typedef _StrFnDart = Pointer<Utf8> Function(int);
 
-typedef _StrStrNative = Pointer<Utf8> Function(Int64, Pointer<Utf8>);
+typedef _StrStrNative = Pointer<Utf8> Function(Long, Pointer<Utf8>);
 typedef _StrStrDart = Pointer<Utf8> Function(int, Pointer<Utf8>);
 
 typedef _ThreeIntStrNative =
-    Pointer<Utf8> Function(Int64, Pointer<Utf8>, Int32, Int32);
+    Pointer<Utf8> Function(Long, Pointer<Utf8>, Int32, Int32);
 typedef _ThreeIntStrDart = Pointer<Utf8> Function(int, Pointer<Utf8>, int, int);
 
 typedef _SendNative =
-    Pointer<Utf8> Function(Int64, Pointer<Utf8>, Pointer<Utf8>, Int32);
+    Pointer<Utf8> Function(Long, Pointer<Utf8>, Pointer<Utf8>, Int32);
 typedef _SendDart =
     Pointer<Utf8> Function(int, Pointer<Utf8>, Pointer<Utf8>, int);
 
 typedef _SendFileNative =
     Pointer<Utf8> Function(
-      Int64,
+      Long,
       Pointer<Utf8>,
       Pointer<Utf8>,
       Pointer<Utf8>,
@@ -78,13 +80,13 @@ typedef _SendFileDart =
       int,
     );
 
-typedef _ConfigSaveNative = Pointer<Utf8> Function(Int64, Pointer<Utf8>);
+typedef _ConfigSaveNative = Pointer<Utf8> Function(Long, Pointer<Utf8>);
 typedef _ConfigSaveDart = Pointer<Utf8> Function(int, Pointer<Utf8>);
 
-typedef _EventNative = Pointer<Utf8> Function(Int64, Int32);
+typedef _EventNative = Pointer<Utf8> Function(Long, Int32);
 typedef _EventDart = Pointer<Utf8> Function(int, int);
 
-typedef _OnlineNative = Int32 Function(Int64, Pointer<Utf8>);
+typedef _OnlineNative = Int32 Function(Long, Pointer<Utf8>);
 typedef _OnlineDart = int Function(int, Pointer<Utf8>);
 
 typedef _FreeStrNative = Void Function(Pointer<Utf8>);
@@ -270,6 +272,12 @@ String messengerSendMessageJson(int handle, String request) {
   }
 }
 
+Future<String> messengerSendAttachmentAsync(int handle, String request) =>
+    Isolate.run(() => messengerSendMessageJson(handle, request));
+
+Future<String> messengerRetryMessageAsync(int handle, String messageId) =>
+    Isolate.run(() => messengerRetryMessage(handle, messageId));
+
 String messengerSendFile(
   int handle,
   String to,
@@ -362,6 +370,20 @@ String messengerSetDownloadsDir(int handle, String dir) {
 String messengerGetFileDownloads(int handle) =>
     _readAndFree(_getFileDownloads(handle));
 
+final _retryFileDownload = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>(
+  'messenger_retry_file_download',
+);
+
+Future<String> messengerRetryFileDownload(int handle, String fileId) =>
+    Isolate.run(() {
+      final id = fileId.toNativeUtf8();
+      try {
+        return _readAndFree(_retryFileDownload(handle, id));
+      } finally {
+        calloc.free(id);
+      }
+    });
+
 String messengerCancelFileDownload(int handle, String fileId) {
   final id = fileId.toNativeUtf8();
   try {
@@ -429,7 +451,7 @@ Future<String> messengerDeletePersonalDownloads(int handle, String selection) =>
 // Registration/unregistration is serialized with native callback invocation.
 // Listener calls only carry a wake hint, so no native allocation crosses threads.
 typedef _EventWakeNative = Void Function();
-typedef _SetEventCallbackNative = Void Function(Int64, Pointer<Void>);
+typedef _SetEventCallbackNative = Void Function(Long, Pointer<Void>);
 typedef _SetEventCallbackDart = void Function(int, Pointer<Void>);
 final _setEventCallback = _lib
     .lookupFunction<_SetEventCallbackNative, _SetEventCallbackDart>(

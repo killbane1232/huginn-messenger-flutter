@@ -15,6 +15,7 @@ class StorageTestService extends MessengerService {
       chunkBytes: 1200,
       localPath: '/downloads/photo.jpg',
       downloadBytes: 1000,
+      canDelete: true,
     ),
     const StoredFile(
       fileId: 'two',
@@ -81,7 +82,20 @@ void main() {
   testWidgets(
     'download list excludes files without downloaded copies and supports retry',
     (tester) async {
+      service.files.add(
+        const StoredFile(
+          fileId: 'original',
+          filename: 'private.txt',
+          chunkCount: 0,
+          chunkBytes: 0,
+          localPath: '/private.txt',
+          downloadBytes: 15,
+          status: DownloadStatus.original,
+        ),
+      );
       await show(tester, chunks: false);
+      expect(find.text('private.txt'), findsOneWidget);
+      expect(find.textContaining('Protected copy'), findsOneWidget);
       expect(find.text('report.pdf'), findsNothing);
       await tester.tap(find.text('Select all'));
       await tester.pumpAndSettle();
@@ -99,7 +113,9 @@ void main() {
       expect(service.selections, [
         ['one'],
       ]);
-      expect(find.text('No files to clear'), findsOneWidget);
+      expect(find.text('photo.jpg'), findsNothing);
+      expect(find.text('private.txt'), findsOneWidget);
+      expect(find.text('Select all'), findsNothing);
     },
   );
 }

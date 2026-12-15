@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <!-- path_provider stores the core database in context.getDir("flutter", 0).
+         Only its attachment subdirectory is shared through content URIs. -->
+    <files-path name="app_downloads" path="../app_flutter/downloads/huginn/"/>
     <files-path name="internal_files" path="."/>
     <cache-path name="internal_cache" path="."/>
     <external-files-path name="external_files" path="."/>

@@ -6,10 +6,12 @@ class AppUpdatesSection extends StatefulWidget {
   const AppUpdatesSection({
     super.key,
     this.service,
+    this.controller,
     this.initialCheck,
     this.checkOnOpen = false,
   });
   final AppUpdateService? service;
+  final AppUpdatesController? controller;
   final UpdateCheck? initialCheck;
   final bool checkOnOpen;
 
@@ -17,9 +19,18 @@ class AppUpdatesSection extends StatefulWidget {
   State<AppUpdatesSection> createState() => _AppUpdatesSectionState();
 }
 
-class _AppUpdatesSectionState extends State<AppUpdatesSection>
-    with AutomaticKeepAliveClientMixin {
-  late final AppUpdateService _service;
+/// Owned by SettingsScreen so switching tabs or resizing the window does not
+/// dispose the HTTP client, restart the transfer, or discard progress.
+class AppUpdatesController extends ChangeNotifier {
+  AppUpdatesController({AppUpdateService? service})
+    : _service = service ?? AppUpdateService(),
+      _ownsService = service == null;
+
+  final bool _ownsService;
+  bool _disposed = false;
+  bool _opened = false;
+  UpdateCheck? _initialCheck;
+  final AppUpdateService _service;
   String? _version;
   UpdateAsset? _asset;
   String _status = 'Check for updates from GitHub Releases.';
@@ -28,51 +39,47 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
   bool _error = false;
   double? _progress;
 
-  // Scrolling to another settings section must not cancel an active download.
-  @override
-  bool get wantKeepAlive => true;
-
-  @override
-  void initState() {
-    super.initState();
-    _service = widget.service ?? AppUpdateService();
-    if (widget.initialCheck != null) {
-      _applyCheck(widget.initialCheck!);
-    } else if (widget.checkOnOpen) {
+  void _open(UpdateCheck? check, bool checkOnOpen) {
+    if (_opened) {
+      if (!_busy && check != null && check != _initialCheck) {
+        _error = false;
+        _applyCheck(check);
+      }
+    } else if (check != null) {
+      _applyCheck(check);
+    } else if (checkOnOpen) {
       _check();
     } else {
       _loadVersion();
     }
+    _initialCheck = check;
+    _opened = true;
+  }
+
+  void _update(VoidCallback mutate) {
+    if (_disposed) return;
+    mutate();
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    if (_ownsService) _service.dispose();
+    super.dispose();
   }
 
   Future<void> _loadVersion() async {
     try {
       final version = await _service.currentVersion();
-      if (mounted) setState(() => _version = version);
+      if (!_disposed) _update(() => _version = version);
     } catch (_) {
       // A manual check retries reading package information and reports errors.
     }
   }
 
-  @override
-  void didUpdateWidget(AppUpdatesSection oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!_busy &&
-        widget.initialCheck != null &&
-        widget.initialCheck != oldWidget.initialCheck) {
-      _error = false;
-      _applyCheck(widget.initialCheck!);
-    }
-  }
-
-  @override
-  void dispose() {
-    if (widget.service == null) _service.dispose();
-    super.dispose();
-  }
-
   Future<void> _check() async {
-    setState(() {
+    _update(() {
       _busy = true;
       _error = false;
       _asset = null;
@@ -80,12 +87,12 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
     });
     try {
       final check = await _service.check();
-      if (!mounted) return;
-      setState(() => _applyCheck(check));
+      if (_disposed) return;
+      _update(() => _applyCheck(check));
     } catch (error) {
       _showError(error);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (!_disposed) _update(() => _busy = false);
     }
   }
 
@@ -109,7 +116,7 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
   Future<void> _install() async {
     final asset = _asset;
     if (asset == null) return;
-    setState(() {
+    _update(() {
       _busy = true;
       _installing = true;
       _error = false;
@@ -120,11 +127,11 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
       final opened = await _service.install(
         asset,
         onProgress: (progress) {
-          if (mounted) setState(() => _progress = progress);
+          if (!_disposed) _update(() => _progress = progress);
         },
       );
-      if (!mounted) return;
-      setState(() {
+      if (_disposed) return;
+      _update(() {
         _status = opened
             ? 'Installer opened. Complete the installation, then restart Huginn.'
             : 'Allow Huginn to install apps, then tap Install update again.';
@@ -132,8 +139,8 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
     } catch (error) {
       _showError(error);
     } finally {
-      if (mounted) {
-        setState(() {
+      if (!_disposed) {
+        _update(() {
           _busy = false;
           _installing = false;
           _progress = null;
@@ -143,8 +150,8 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
   }
 
   void _showError(Object error) {
-    if (!mounted) return;
-    setState(() {
+    if (_disposed) return;
+    _update(() {
       _error = true;
       _status = error is UpdateException
           ? error.message
@@ -153,14 +160,14 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
   }
 
   Future<void> _openInstallationSettings() async {
-    setState(() {
+    _update(() {
       _busy = true;
       _error = false;
     });
     try {
       await _service.openInstallationSettings();
-      if (!mounted) return;
-      setState(() {
+      if (_disposed) return;
+      _update(() {
         _status =
             'Approve the package in Privacy & Security, then return to '
             'Huginn and tap Install update again if the installer has not opened.';
@@ -168,16 +175,54 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
     } catch (error) {
       _showError(error);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (!_disposed) _update(() => _busy = false);
+    }
+  }
+}
+
+class _AppUpdatesSectionState extends State<AppUpdatesSection> {
+  late AppUpdatesController state;
+
+  void _attachController() {
+    state = widget.controller ?? AppUpdatesController(service: widget.service);
+    state._open(widget.initialCheck, widget.checkOnOpen);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _attachController();
+  }
+
+  @override
+  void didUpdateWidget(AppUpdatesSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.controller != oldWidget.controller ||
+        widget.service != oldWidget.service) {
+      if (oldWidget.controller == null) state.dispose();
+      _attachController();
+    } else if (widget.initialCheck != oldWidget.initialCheck) {
+      state._open(widget.initialCheck, widget.checkOnOpen);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    super.build(context);
+  void dispose() {
+    if (widget.controller == null) state.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) => _buildContent(context),
+  );
+
+  Widget _buildContent(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final canOpenInstallationSettings =
-        _asset != null && _service.canOpenInstallationSettings(_asset!);
+        state._asset != null &&
+        state._service.canOpenInstallationSettings(state._asset!);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -195,18 +240,23 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
           ],
         ),
         const SizedBox(height: 8),
-        Text('Current version: ${_version ?? 'unavailable'}'),
+        Text('Current version: ${state._version ?? 'unavailable'}'),
         const SizedBox(height: 4),
-        Text(_status, style: TextStyle(color: _error ? colors.error : null)),
-        if (!_service.supportsInstallation) ...[
+        Text(
+          state._status,
+          style: TextStyle(color: state._error ? colors.error : null),
+        ),
+        if (!state._service.supportsInstallation) ...[
           const SizedBox(height: 4),
           const Text(
             'Installing GitHub packages is not supported on this platform.',
           ),
         ],
-        if (_busy) ...[
+        if (state._busy) ...[
           const SizedBox(height: 8),
-          LinearProgressIndicator(value: _installing ? _progress : null),
+          LinearProgressIndicator(
+            value: state._installing ? state._progress : null,
+          ),
         ],
         const SizedBox(height: 12),
         Wrap(
@@ -214,25 +264,27 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
           runSpacing: 8,
           children: [
             OutlinedButton.icon(
-              onPressed: _busy ? null : _check,
+              onPressed: state._busy ? null : state._check,
               icon: const Icon(Icons.refresh, size: 18),
               label: const Text('Check for updates'),
             ),
             FilledButton.icon(
               onPressed:
-                  _busy || _asset == null || !_service.supportsInstallation
+                  state._busy ||
+                      state._asset == null ||
+                      !state._service.supportsInstallation
                   ? null
-                  : _install,
+                  : state._install,
               icon: const Icon(Icons.download, size: 18),
               label: Text(
-                _installing
-                    ? 'Downloading ${((_progress ?? 0) * 100).round()}%'
+                state._installing
+                    ? 'Downloading ${((state._progress ?? 0) * 100).round()}%'
                     : 'Install update',
               ),
             ),
             if (canOpenInstallationSettings)
               OutlinedButton.icon(
-                onPressed: _busy ? null : _openInstallationSettings,
+                onPressed: state._busy ? null : state._openInstallationSettings,
                 icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
                 label: const Text('Allow installation…'),
               ),
@@ -241,7 +293,7 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection>
         if (canOpenInstallationSettings) ...[
           const SizedBox(height: 8),
           Text(
-            'If macOS blocked "${_asset!.name}", open Privacy & Security, '
+            'If macOS blocked "${state._asset!.name}", open Privacy & Security, '
             'scroll to Security and choose Open Anyway for this package. '
             'If it is not listed, tap Install update to try opening it again.',
           ),

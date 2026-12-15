@@ -103,6 +103,41 @@ void main() {
     expect(find.text('Check for updates'), findsOneWidget);
   });
 
+  testWidgets('switching settings pages keeps the same download and progress', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1100, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final messenger = MessengerService();
+    addTearDown(messenger.dispose);
+    updates.pendingInstall = Completer<bool>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsScreen(
+          service: messenger,
+          openUpdates: true,
+          initialUpdateCheck: available,
+          updateService: updates,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Install update'));
+    await tester.pump();
+    expect(find.text('Downloading 50%'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('settings-profile')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AppUpdatesSection), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('settings-updates')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Downloading 50%'), findsOneWidget);
+    expect(updates.installs, 1);
+    updates.pendingInstall!.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Installer opened.'), findsOneWidget);
+  });
+
   testWidgets('a notification opens updates with an installable result', (
     tester,
   ) async {

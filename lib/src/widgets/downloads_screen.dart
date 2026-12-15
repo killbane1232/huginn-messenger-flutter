@@ -164,7 +164,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        download.progress >= 1
+                        download.verifying
+                            ? widget.service.appearanceSettings.text(
+                                'Verifying file…',
+                                'Проверка файла…',
+                              )
+                            : download.progress >= 1
                             ? '100% · Finishing…'
                             : '$percent% · ${download.receivedChunks} / ${download.totalChunks} parts received',
                       ),

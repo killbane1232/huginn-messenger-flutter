@@ -28,10 +28,8 @@ class PlatformService {
         if (call.method == "networkChanged") service.wakeConnections();
       });
       await _startAndroidService();
-      if (await hasActivity() && !await hasAllFilesAccess()) {
-        await requestAllFilesAccess();
-      }
-      await _setupAndroidDownloads(service);
+      // Keep the core default next to the database in the app's private
+      // directory. Exporting a copy is an explicit document-picker action.
     }
   }
 
@@ -60,36 +58,6 @@ class PlatformService {
     } catch (_) {}
   }
 
-  static Future<void> _setupAndroidDownloads(MessengerService service) async {
-    try {
-      final dir = await _platformChannel.invokeMethod<String>(
-        'getDownloadsDir',
-      );
-      if (dir != null && dir.isNotEmpty) {
-        service.setDownloadsDir(dir);
-      }
-    } catch (_) {}
-  }
-
-  static Future<bool> hasAllFilesAccess() async {
-    if (!Platform.isAndroid) return true;
-    try {
-      final result = await _platformChannel.invokeMethod<bool>(
-        'hasAllFilesAccess',
-      );
-      return result ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static Future<void> requestAllFilesAccess() async {
-    if (!Platform.isAndroid) return;
-    try {
-      await _platformChannel.invokeMethod('requestAllFilesAccess');
-    } catch (_) {}
-  }
-
   static Future<void> openNotificationSettings() async {
     if (Platform.isMacOS) {
       await NotificationService.openMacOSSettings();
@@ -110,7 +78,7 @@ class PlatformService {
 
   static Future<bool> openFile(String path) async {
     try {
-      if (Platform.isAndroid) {
+      if (Platform.isAndroid || Platform.isIOS) {
         final result = await _platformChannel.invokeMethod<bool>('openFile', {
           'path': path,
         });
@@ -136,6 +104,17 @@ class PlatformService {
     } catch (_) {
       return false;
     }
+  }
+
+  static bool get supportsFileExport => Platform.isAndroid || Platform.isIOS;
+
+  /// Cancelled document pickers return null and leave the original in place.
+  static Future<bool> exportFile(String path, String name) async {
+    final destination = await _platformChannel.invokeMethod<String>(
+      'exportFile',
+      {'path': path, 'name': name},
+    );
+    return destination != null && destination.isNotEmpty;
   }
 
   static Future<String> saveQrCodeToDownloads(Uint8List png) async {

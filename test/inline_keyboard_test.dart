@@ -15,7 +15,8 @@ final keyboard = InlineKeyboardMarkup(
   ],
 );
 
-ChatMessage menu({String from = 'bot'}) => ChatMessage(
+ChatMessage menu({String from = 'bot', String authorKey = ''}) => ChatMessage(
+  authorKey: authorKey,
   from: from,
   chatId: 'bot:key',
   msgId: 'menu-id',
@@ -32,6 +33,8 @@ class ButtonService extends MessengerService {
 
   @override
   String get currentUsername => 'me';
+  @override
+  String get currentPeerKey => 'me:mine';
   @override
   Stream<AppEvent> get events => updates.stream;
   @override
@@ -141,6 +144,15 @@ void main() {
       expect(service.presses.length, 2);
     },
   );
+
+  testWidgets('buttons signed by a namesake are enabled', (tester) async {
+    final service = ButtonService()
+      ..original = menu(from: 'me', authorKey: 'me:other');
+    addTearDown(service.dispose);
+    await showChat(tester, service);
+    await tester.tap(find.text('Карта'));
+    expect(service.presses, [('menu-id', 0, 0)]);
+  });
 
   testWidgets('own buttons are disabled', (tester) async {
     final service = ButtonService()..original = menu(from: 'me');

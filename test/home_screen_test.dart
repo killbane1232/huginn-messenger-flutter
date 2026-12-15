@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/huginn_messenger.dart';
 import 'package:huginn_messenger/main.dart';
+import 'package:huginn_messenger/src/models/file_storage.dart';
 
 class _FakeMessengerService extends MessengerService {
   StreamSubscription<AppEvent>? _serviceEvents;
@@ -16,6 +17,24 @@ class _FakeMessengerService extends MessengerService {
   final hiddenChats = <String>{};
   final deletedChats = <String>[];
   bool deleteSucceeds = true;
+  final cleaned = <String>[];
+  @override
+  Future<List<StoredFile>> getPersonalFileStorage() async => [
+    for (final id in ['detached', 'shared'])
+      if (!cleaned.contains(id))
+        StoredFile.fromJson({
+          'file_id': id,
+          'filename': '$id.txt',
+          'chunk_count': 0,
+          'chunk_bytes': 0,
+          'local_path': '/tmp/$id.txt',
+          'can_delete': true,
+          'referenced': id == 'shared',
+        }),
+  ];
+  @override
+  Future<void> deletePersonalDownloads(List<String> ids) async =>
+      cleaned.addAll(ids);
   final history = <String, ChatMessage>{};
   final historyRequests = <({String peerId, int limit, int offset})>[];
   final pendingHistory = <String, Completer<List<ChatMessage>>>{};
@@ -25,6 +44,9 @@ class _FakeMessengerService extends MessengerService {
 
   @override
   String get currentUserId => 'my-key';
+
+  @override
+  String get currentPeerKey => 'me:my-key';
 
   void receive(ChatMessage message) {
     markMessageUnread(message);
@@ -407,6 +429,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Friends'), findsOneWidget);
   });
+
+  testWidgets(
+    'chat cleanup offers detached files and requires a separate confirmation',
+    (tester) async {
+      service.peerList = [alice];
+      await showHome(tester);
+      await selectDelete(tester, alice.key);
+      expect(
+        find.textContaining('Downloaded files stay in Data and Storage'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('unless another chat uses them'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(service.cleaned, isEmpty);
+      await tester.tap(find.text('Manage files'));
+      await tester.pumpAndSettle();
+      expect(find.text('Files from deleted chats'), findsOneWidget);
+      expect(find.text('detached.txt'), findsOneWidget);
+      expect(find.text('shared.txt'), findsNothing);
+      await tester.tap(find.text('Select all'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(FilledButton));
+      await tester.pumpAndSettle();
+      expect(service.cleaned, isEmpty);
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(service.cleaned, ['detached']);
+    },
+  );
 
   testWidgets('failed deletion keeps the conversation and reports the error', (
     tester,

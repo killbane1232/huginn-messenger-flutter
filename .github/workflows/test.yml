@@ -60,7 +60,8 @@ jobs:
           HUGINN_LIBRARY_PATH="$PWD/macos/Frameworks/huginn_messenger.framework/huginn_messenger" \
             flutter test test/muninn_native_test.dart test/muninn_connection_native_test.dart \
               test/offline_recipient_native_test.dart test/inline_keyboard_native_test.dart \
-              test/file_storage_native_test.dart
+              test/file_storage_native_test.dart test/history_page_test.dart \
+              test/delivery_status_native_test.dart test/inbox_native_test.dart test/config_retry_test.dart
       - name: Verify upgrade from production v1.0.9
         env:
           GH_TOKEN: ${{ github.token }}

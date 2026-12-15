@@ -186,25 +186,40 @@ class FrontendDatabase implements StickerStore {
     }
   }
 
-  /// Seed a new RNS endpoint with the existing account's UI data. One SQL
-  /// statement keeps the copy atomic. Retrying after a crash or a cancelled
-  /// search must never overwrite edits made under the new endpoint.
+  /// The original cache was scoped to endpoint and username. An endpoint
+  /// can be reused by a different signing key, even with the same username.
+  /// Let only the first account claim that legacy cache. Retrying migration
+  /// must never replace newer edits or lose data needed by older releases.
   Future<void> migrateCache(String previous, String current) async {
     if (previous == current) return;
     await _run(
       (path) => Isolate.run(() {
         final db = _open(path);
         try {
-          db.execute(
-            '''
-          INSERT INTO frontend_cache (scope, key, value)
-          SELECT ?, key, value FROM frontend_cache
-          WHERE scope = ? AND NOT EXISTS (
-            SELECT 1 FROM frontend_cache WHERE scope = ?
-          )
-        ''',
-            [current, previous, current],
-          );
+          _transaction(db, () {
+            db.execute(
+              '''
+              INSERT OR IGNORE INTO frontend_cache (scope, key, value)
+              SELECT ?, 'account_owner', ? WHERE EXISTS (
+                SELECT 1 FROM frontend_cache WHERE scope = ?
+              )
+            ''',
+              ['legacy-owner:$previous', current, previous],
+            );
+            db.execute(
+              '''
+              INSERT INTO frontend_cache (scope, key, value)
+              SELECT ?, key, value FROM frontend_cache
+              WHERE scope = ?
+                AND EXISTS (
+                  SELECT 1 FROM frontend_cache
+                  WHERE scope = ? AND key = 'account_owner' AND value = ?
+                )
+                AND NOT EXISTS (SELECT 1 FROM frontend_cache WHERE scope = ?)
+            ''',
+              [current, previous, 'legacy-owner:$previous', current, current],
+            );
+          });
         } finally {
           db.close();
         }

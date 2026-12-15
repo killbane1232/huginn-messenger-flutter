@@ -676,15 +676,33 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
   }
 }
 
-class HomeScreen extends StatefulWidget {
+class HomeScreen extends StatelessWidget {
   final MessengerService service;
   const HomeScreen({super.key, required this.service});
 
   @override
-  State<HomeScreen> createState() => _HomeScreenState();
+  Widget build(BuildContext context) => ValueListenableBuilder<Object>(
+    valueListenable: service.account,
+    builder: (context, session, _) => _AccountHome(
+      key: ObjectKey(session),
+      service: service,
+      session: session,
+    ),
+  );
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _AccountHome extends StatefulWidget {
+  const _AccountHome({super.key, required this.service, required this.session});
+  final MessengerService service;
+  final Object session;
+
+  @override
+  State<_AccountHome> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<_AccountHome> {
+  bool get _sameAccount =>
+      identical(widget.session, widget.service.account.value);
   String? _selectedFolderId;
   bool _scanningPeer = false;
 
@@ -770,7 +788,7 @@ class _HomeScreenState extends State<HomeScreen> {
       true;
 
   void _foldersChanged() {
-    if (!mounted) return;
+    if (!mounted || !_sameAccount) return;
     setState(() {
       if (_selectedFolder == null) _selectedFolderId = null;
     });
@@ -832,7 +850,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _lastMessages.addAll(widget.service.messagePreviews);
     _hiddenChatIds = widget.service.getHiddenChatIds();
     _peersSub = widget.service.peersStream.listen((peers) {
-      if (!mounted) return;
+      if (!mounted || !_sameAccount) return;
       setState(() {
         _hiddenChatIds = widget.service.getHiddenChatIds();
         _peers = _searching
@@ -842,18 +860,18 @@ class _HomeScreenState extends State<HomeScreen> {
       unawaited(_loadMessagePreviews());
     });
     _eventSub = widget.service.events.listen((event) {
-      if (mounted && event is ChatReadStateChangedEvent) {
+      if (mounted && _sameAccount && event is ChatReadStateChangedEvent) {
         setState(() {});
         return;
       }
-      if (mounted && event is MessageDeletedEvent) {
+      if (mounted && _sameAccount && event is MessageDeletedEvent) {
         widget.service.forgetMessagePreview(event.chatId);
         _previewVersions.update(event.chatId, (v) => v + 1, ifAbsent: () => 1);
         setState(() => _lastMessages.remove(event.chatId));
         unawaited(_loadMessagePreviews(refresh: true));
         return;
       }
-      if (!mounted || event is! MessageEvent) return;
+      if (!mounted || !_sameAccount || event is! MessageEvent) return;
       _hiddenChatIds = widget.service.getHiddenChatIds();
       _loadGroups();
       final message = event.message;
@@ -872,12 +890,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _loadGroups() {
     final groups = widget.service.getGroups();
-    if (mounted) setState(() => _groups = groups);
+    if (mounted && _sameAccount) setState(() => _groups = groups);
   }
 
   void _loadPeers() {
     final peers = widget.service.getPeers();
-    if (mounted) setState(() => _peers = peers);
+    if (mounted && _sameAccount) setState(() => _peers = peers);
     unawaited(_loadMessagePreviews());
   }
 
@@ -895,7 +913,7 @@ class _HomeScreenState extends State<HomeScreen> {
         peerId,
         limit: 1,
       );
-      if (!mounted) return;
+      if (!mounted || !_sameAccount) return;
       if ((_previewVersions[peerId] ?? 0) != version) continue;
       if (messages.isNotEmpty) {
         _rememberLastMessage(peerId, messages.last);
@@ -963,7 +981,7 @@ class _HomeScreenState extends State<HomeScreen> {
               PeerQrScannerScreen(settings: widget.service.appearanceSettings),
         ),
       );
-      if (!mounted || link == null) return;
+      if (!mounted || !_sameAccount || link == null) return;
       final self = link.peerKey == widget.service.currentPeerKey;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -1008,7 +1026,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (name == null || name.isEmpty) return;
     final group = await widget.service.createGroup(name);
-    if (mounted) {
+    if (mounted && _sameAccount) {
       if (group != null) {
         _loadGroups();
         ScaffoldMessenger.of(
@@ -1496,7 +1514,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
       ],
     );
-    if (!mounted) return;
+    if (!mounted || !_sameAccount) return;
     if (action == 'rename') {
       await showRenamePeerDialog(context, widget.service, chatId);
       return;
@@ -1537,6 +1555,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
     if (!mounted ||
+        !_sameAccount ||
         confirmed != true ||
         generation != widget.service.runtimeGeneration) {
       return;
@@ -1573,7 +1592,9 @@ class _HomeScreenState extends State<HomeScreen> {
         action: SnackBarAction(
           label: t('Manage files', 'Файлы'),
           onPressed: () {
-            if (!mounted || generation != widget.service.runtimeGeneration) {
+            if (!mounted ||
+                !_sameAccount ||
+                generation != widget.service.runtimeGeneration) {
               return;
             }
             Navigator.of(context).push(
@@ -3331,13 +3352,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    final c = widget.service.config;
-    _uCtrl = TextEditingController(text: c.username);
-    _messageChunkTtl = c.chunkTtl;
+    _loadProfile();
     if (widget.openUpdates) {
       _section = _SettingsSection.updates;
     }
     _updateCheck = widget.initialUpdateCheck;
+  }
+
+  void _loadProfile() {
+    final c = widget.service.config;
+    _uCtrl = TextEditingController(text: c.username);
+    _messageChunkTtl = c.chunkTtl;
+  }
+
+  bool _restoreAccount(String signature) {
+    final previous = widget.service.account.value;
+    final ok = widget.service.applyReloginSignature(signature.trim());
+    if (ok) widget.service.refreshAccount();
+    if (mounted && (ok || previous != widget.service.account.value)) {
+      final old = _uCtrl;
+      setState(_loadProfile);
+      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    }
+    return ok;
   }
 
   void _showUpdates(UpdateCheck? check) {
@@ -3456,7 +3493,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     if (!mounted || signature == null || signature.trim().isEmpty) return;
 
-    final ok = widget.service.applyReloginSignature(signature.trim());
+    final ok = _restoreAccount(signature);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(ok ? 'Key applied' : 'Failed to apply key')),
@@ -3484,7 +3521,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           FilledButton(
             onPressed: () {
-              final ok = widget.service.applyReloginSignature(ctrl.text.trim());
+              final ok = _restoreAccount(ctrl.text);
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
@@ -3738,6 +3775,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _sectionHeader('Account', Icons.person, colorScheme),
               const SizedBox(height: 8),
               TextField(
+                key: ObjectKey(_uCtrl),
                 controller: _uCtrl,
                 decoration: const InputDecoration(
                   labelText: 'Username',
@@ -3770,7 +3808,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: _applyReloginKey,
+                      onPressed: _saving ? null : _applyReloginKey,
                       icon: const Icon(Icons.vpn_key, size: 18),
                       label: const Text('Apply key'),
                     ),
@@ -3781,7 +3819,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
-                  onPressed: _scanReloginKey,
+                  onPressed: _saving ? null : _scanReloginKey,
                   icon: const Icon(Icons.qr_code_scanner, size: 18),
                   label: const Text('Scan relogin QR code'),
                 ),

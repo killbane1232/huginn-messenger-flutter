@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:uuid/uuid.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/peer.dart';
 import '../models/peer_link.dart';
@@ -38,6 +39,25 @@ class MessengerService {
 
   final FrontendDatabase frontendDatabase;
   final activeChat = ActiveChat();
+  final _account = ValueNotifier<Object>(Object());
+  ValueListenable<Object> get account => _account;
+  (String?, String?, String?, int)? _identity;
+
+  /// Use an opaque token for routes and async reads. Never put signing keys
+  /// or account names into widget diagnostics.
+  void refreshAccount() {
+    final identity = (
+      currentPeerKey,
+      currentUserId,
+      currentUsername,
+      runtimeGeneration,
+    );
+    if (_identity == identity) return;
+    _identity = identity;
+    _account.value = Object();
+    drafts.accountChanged();
+  }
+
   final drafts = ChatDrafts();
   ChatDraft chatDraft(String chatId) => drafts.forChat(this, chatId);
   Future<bool> canReadDraftFile(DraftFile file) => file.canRead();
@@ -239,10 +259,26 @@ class MessengerService {
   }
 
   bool applyReloginSignature(String signature) {
-    if (_handle <= 0 || _activeAttachment != null) return false;
+    if (_handle <= 0 ||
+        _activeAttachment != null ||
+        _pendingConnectionChanges > 0) {
+      return false;
+    }
     final r = bridge.messengerApplyReloginSignature(_handle, signature);
     if (!r.contains('"ok"')) return false;
-    return _recreate(_currentUsername ?? _config.username, resetCache: true);
+    // Import is already committed. From here on even a failed restart must
+    // not expose the previous account's profile, history or folder selection.
+    _loadMe();
+    _config.username = _currentUsername ?? '';
+    _loadConfig();
+    _cache.reset(_cacheScope);
+    refreshAccount();
+    unawaited(chatFolders.open(_cacheScope));
+    try {
+      return _recreate(_currentUsername ?? _config.username);
+    } finally {
+      refreshAccount();
+    }
   }
 
   Future<bool> init({
@@ -293,13 +329,25 @@ class MessengerService {
     final previousId = _loadMe();
     _loadConfig();
     try {
-      // The core returns the old UUID only for the same signing identity.
+      final endpoint = _currentUserId;
+      if (endpoint == null ||
+          endpoint.isEmpty ||
+          (_currentPeerKey ?? '').isEmpty) {
+        throw StateError('Missing account identity');
+      }
+      // Prefer the last endpoint cache over its older UUID snapshot.
       final login = _currentUsername;
+      if (login != null && login.isNotEmpty) {
+        await frontendDatabase.migrateCache(
+          FrontendCache.scopeFor(dbPath, endpoint, login),
+          _cacheScope,
+        );
+      }
+      // The core returns the old UUID only for the same signing identity.
       if (previousId != null &&
           previousId.isNotEmpty &&
           login != null &&
-          login.isNotEmpty &&
-          _currentUserId != null) {
+          login.isNotEmpty) {
         await frontendDatabase.migrateCache(
           FrontendCache.scopeFor(dbPath, previousId, login),
           _cacheScope,
@@ -311,6 +359,7 @@ class MessengerService {
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       return false;
     }
+    refreshAccount();
     await chatFolders.open(_cacheScope);
     getHiddenChatIds();
     getGroups();
@@ -404,6 +453,7 @@ class MessengerService {
 
   void dispose() {
     unawaited(RnsMulticast.setEnabled(false));
+    _account.dispose();
     activeChat.dispose();
     drafts.dispose();
     stickers.dispose();
@@ -506,6 +556,9 @@ class MessengerService {
   }
 
   String? _loadMe() {
+    _currentUserId = null;
+    _currentPeerKey = null;
+    _currentUsername = null;
     if (_handle <= 0) return null;
     final json = bridge.messengerGetMe(_handle);
     if (json.isNotEmpty) {
@@ -514,7 +567,6 @@ class MessengerService {
         _currentUserId = data['id'] as String?;
         _currentPeerKey = data['peer_key'] as String?;
         _currentUsername = data['username'] as String?;
-        drafts.accountChanged();
         return data['legacy_peer_id'] as String?;
       } catch (_) {}
     }
@@ -967,7 +1019,7 @@ class MessengerService {
     return saveRnsConfig(newConfig);
   }
 
-  bool _recreate(String username, {bool resetCache = false}) {
+  bool _recreate(String username) {
     if (_handle <= 0 || _dbPath == null || username.isEmpty) return false;
     _stopEventListening?.call();
     _stopEventListening = null;
@@ -984,12 +1036,11 @@ class MessengerService {
       _setMuninnConnectionState(MuninnConnectionState.disconnected);
       return false;
     }
-    _currentUserId = null;
-    _currentPeerKey = null;
     _loadMe();
     _loadConfig();
-    if (resetCache || _cache.scope != _cacheScope) {
+    if (_cache.scope != _cacheScope) {
       _cache.reset(_cacheScope);
+      refreshAccount();
       unawaited(chatFolders.open(_cacheScope));
     }
     getHiddenChatIds();
@@ -1001,7 +1052,7 @@ class MessengerService {
 
   String get _cacheScope => FrontendCache.scopeFor(
     _dbPath!,
-    _currentUserId ?? '',
+    _currentPeerKey ?? '',
     _currentUsername ?? '',
   );
 

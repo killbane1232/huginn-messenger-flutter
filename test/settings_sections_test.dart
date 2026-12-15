@@ -25,6 +25,16 @@ class SettingsTestService extends MessengerService {
   @override
   AppConfig get config => value;
   @override
+  String get currentPeerKey => '${value.username}:key';
+
+  @override
+  bool applyReloginSignature(String signature) {
+    if (signature != 'token') return false;
+    value = AppConfig(username: 'bob', chunkTtl: '1d');
+    return true;
+  }
+
+  @override
   Future<bool> saveRnsConfig(AppConfig config) async {
     value = config;
     return true;
@@ -62,6 +72,44 @@ void main() {
     await tester.tap(tile);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('restored profile owns the username editor and message TTL', (
+    tester,
+  ) async {
+    await show(tester, const Size(390, 844));
+    await select(tester, 'profile');
+    final username = find.widgetWithText(TextField, 'Username');
+    final original = tester.widget<TextField>(username).controller;
+    await tester.enterText(username, 'unfinished');
+    for (final token in ['bad', 'token']) {
+      await tester.ensureVisible(find.text('Apply key'));
+      await tester.tap(find.text('Apply key'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        token,
+      );
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      final updated = tester.widget<TextField>(username).controller!;
+      expect(updated.text, token == 'bad' ? 'unfinished' : 'bob');
+      expect(identical(original, updated), token == 'bad');
+    }
+    await tester.ensureVisible(find.text('Save'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(service.value.username, 'bob');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await select(tester, 'storage');
+    await tester.ensureVisible(find.text('Save'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(service.value.chunkTtl, '1d');
+  });
 
   testWidgets(
     'phone shows categories, profile saves independently, back returns to menu',

@@ -133,6 +133,32 @@ void main() {
     expect(cache.unreadChats, {'bob'});
   });
 
+  test('one endpoint cannot seed two accounts with the same login', () async {
+    String scope(String key) =>
+        FrontendCache.scopeFor('huginn.db', key, 'alice');
+    final endpoint = scope('rns-endpoint');
+    final a = scope('alice:key-1');
+    final b = scope('alice:key-2');
+    await db.writeCache(endpoint, {
+      'chat_folders': 'private',
+      'file_paths': '{"doc":"old"}',
+    });
+    await db.migrateCache(endpoint, a);
+    await db.migrateCache(endpoint, b);
+    expect(await db.readCache(b), isEmpty);
+    await cache.open(b);
+    expect(cache.filePaths, isEmpty);
+    cache.filePaths['doc'] = 'new';
+    cache.save();
+    await cache.flush();
+    await db.migrateCache(endpoint, a);
+    await cache.open(a);
+    expect(cache.filePaths, {'doc': 'old'});
+    expect((await db.readCache(a))['chat_folders'], 'private');
+    await cache.open(b);
+    expect(cache.filePaths, {'doc': 'new'});
+  });
+
   test(
     'older snapshots default to read and clearing unread survives restart',
     () async {

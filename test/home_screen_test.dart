@@ -45,8 +45,9 @@ class _FakeMessengerService extends MessengerService {
   @override
   String get currentUserId => 'my-key';
 
+  String identity = 'me:my-key';
   @override
-  String get currentPeerKey => 'me:my-key';
+  String get currentPeerKey => identity;
 
   void receive(ChatMessage message) {
     markMessageUnread(message);
@@ -165,6 +166,46 @@ void main() {
   }
 
   Finder unread(String chatId) => find.byKey(ValueKey('unread:$chatId'));
+
+  testWidgets(
+    'new signing key clears the home screen and rejects late history',
+    (tester) async {
+      service.peerList = [alice, bob];
+      service.groupList = [GroupChat(uid: 'old', name: 'Private group')];
+      final pending = Completer<List<ChatMessage>>();
+      service.pendingHistory[bob.key] = pending;
+      final old = _message(alice, 'Private chat', '2026-01-02');
+      service.history[alice.key] = old;
+      service.history[savedMessagesChatId] = _message(
+        alice,
+        'Private saved',
+        '2026-01-02',
+        chatId: savedMessagesChatId,
+      );
+      await showHome(tester);
+      expect(find.text('Private saved'), findsOneWidget);
+      expect(find.text('Private chat'), findsOneWidget);
+      expect(find.text('Private group'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'private search');
+      await tester.pumpAndSettle();
+      service.history.clear();
+      service.groupList.clear();
+      service.forgetMessagePreview(alice.key);
+      service.forgetMessagePreview(savedMessagesChatId);
+      service.identity = 'me:different-key';
+      service.refreshAccount();
+      pending.complete([_message(bob, 'Late private chat', '2026-01-03')]);
+      await tester.pumpAndSettle();
+      expect(find.text('private search'), findsNothing);
+      expect(find.textContaining('Private'), findsNothing);
+      expect(find.text('Late private chat'), findsNothing);
+      expect(service.messagePreviews, isEmpty);
+      expect(
+        service.historyRequests.where((item) => item.peerId == bob.key),
+        hasLength(2),
+      );
+    },
+  );
 
   testWidgets(
     'incoming peer and group messages show dots without changing presence',

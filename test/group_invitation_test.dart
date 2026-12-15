@@ -158,4 +158,67 @@ void main() {
       expect(find.byTooltip('Приглашения в группы'), findsNothing);
     },
   );
+  for (final ru in [false, true]) {
+    testWidgets('invite on 320px with keyboard and scale 1.5 ru=$ru', (
+      t,
+    ) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 568);
+      addTearDown(t.view.reset);
+      service.appearanceSettings.language = ru ? 'ru' : 'en';
+      service.fail = true;
+      await t.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(1.5)),
+            child: child!,
+          ),
+          home: ChatScreen(
+            service: service,
+            peerId: 'room',
+            peerName: 'Design',
+            isGroup: true,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byIcon(Icons.person_add));
+      await t.pumpAndSettle();
+      final input = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      t.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await t.enterText(input, 'Sam');
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      final peer = find.widgetWithText(ListTile, 'Sam');
+      await t.ensureVisible(peer);
+      await t.pumpAndSettle();
+      await t.tap(peer);
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(service.attempts, 1);
+      expect(t.widget<TextField>(input).controller!.text, 'Sam');
+      service.fail = false;
+      final results = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(CustomScrollView),
+      );
+      await t.dragUntilVisible(
+        peer,
+        results,
+        const Offset(0, -65),
+        maxIteration: 10,
+      );
+      await t.ensureVisible(peer);
+      await t.pumpAndSettle();
+      await t.tap(peer);
+      await t.pumpAndSettle();
+      expect(service.attempts, 2);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+  }
 }

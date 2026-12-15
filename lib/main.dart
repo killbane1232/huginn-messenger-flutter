@@ -1978,21 +1978,14 @@ class _InviteDialogState extends State<_InviteDialog> {
   String? _error;
   String _t(String en, String ru) =>
       widget.service.appearanceSettings.text(en, ru);
-  bool _searching = false;
   StreamSubscription<List<Peer>>? _peersSub;
 
   @override
   void initState() {
     super.initState();
-    _peers = widget.service.getPeers();
+    _peers = _contacts(widget.service.getPeers());
     _peersSub = widget.service.peersStream.listen((peers) {
-      if (mounted) {
-        setState(
-          () => _peers = _searching
-              ? widget.service.searchPeers(_searchCtrl.text)
-              : peers,
-        );
-      }
+      if (mounted) setState(() => _peers = _contacts(peers));
     });
   }
 
@@ -2003,22 +1996,24 @@ class _InviteDialogState extends State<_InviteDialog> {
     super.dispose();
   }
 
-  void _search(String q) {
-    final query = q.trim();
-    final searching = query.isNotEmpty;
-    final peers = searching
-        ? widget.service.searchPeers(query)
-        : widget.service.peers;
+  List<Peer> _contacts(List<Peer> all) {
+    final query = _searchCtrl.text.trim();
+    final peers = query.isNotEmpty ? widget.service.searchPeers(query) : all;
+    return peers
+        .where((peer) => peer.key != widget.service.currentPeerKey)
+        .toList();
+  }
+
+  void _search(String _) {
     setState(() {
-      _searching = searching;
-      _peers = peers
-          .where((peer) => peer.key != widget.service.currentPeerKey)
-          .toList();
+      _error = null;
+      _peers = _contacts(widget.service.peers);
     });
   }
 
   Future<void> _invite(Peer peer) async {
     if (_inviting) return;
+    FocusScope.of(context).unfocus();
     setState(() {
       _error = null;
       _inviting = true;
@@ -2066,65 +2061,89 @@ class _InviteDialogState extends State<_InviteDialog> {
     final colorScheme = theme.colorScheme;
 
     return AlertDialog(
-      title: Text(_t('Invite to group', 'Пригласить в группу')),
+      semanticLabel: _t('Invite to group', 'Пригласить в группу'),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      contentPadding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
       backgroundColor: colorScheme.surface,
       content: SizedBox(
-        width: double.maxFinite,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: _searchCtrl,
-              decoration: InputDecoration(
-                hintText: widget.service.appearanceSettings.text(
-                  'Search local peers or paste a peer link',
-                  'Поиск локальных пиров или ссылка на пир',
-                ),
-                prefixIcon: const Icon(Icons.search),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(28),
-                ),
-                filled: true,
-                fillColor: colorScheme.surfaceContainerHighest.withValues(
-                  alpha: 0.4,
-                ),
-              ),
-              onChanged: _search,
-            ),
-            const SizedBox(height: 8),
-            if (_error case final error?)
-              Semantics(
-                liveRegion: true,
-                child: Text(error, style: TextStyle(color: colorScheme.error)),
-              ),
-            _inviting
-                ? const Padding(
-                    padding: EdgeInsets.all(24),
-                    child: CircularProgressIndicator(),
-                  )
-                : Flexible(
-                    child: ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: _peers.length,
-                      itemBuilder: (_, i) {
-                        final p = _peers[i];
-                        return ListTile(
-                          leading: CircleAvatar(
-                            backgroundColor: p.online
-                                ? Colors.green
-                                : Colors.grey[400],
-                            child: Text(
-                              p.displayName.isNotEmpty
-                                  ? p.displayName.characters.first.toUpperCase()
-                                  : '?',
-                            ),
-                          ),
-                          title: Text(p.displayName),
-                          onTap: () => _invite(p),
-                        );
-                      },
+        width: 440,
+        // The title, input and error must share the same viewport with the
+        // contacts when the keyboard leaves less than a full row of space.
+        child: CustomScrollView(
+          shrinkWrap: true,
+          primary: false,
+          slivers: [
+            SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 20),
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      _t('Invite to group', 'Пригласить в группу'),
+                      style: theme.textTheme.titleLarge,
                     ),
                   ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: _searchCtrl,
+                    decoration: InputDecoration(
+                      hintText: widget.service.appearanceSettings.text(
+                        'Search local peers or paste a peer link',
+                        'Поиск локальных пиров или ссылка на пир',
+                      ),
+                      prefixIcon: const Icon(Icons.search),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(28),
+                      ),
+                      filled: true,
+                      fillColor: colorScheme.surfaceContainerHighest.withValues(
+                        alpha: 0.4,
+                      ),
+                    ),
+                    onChanged: _search,
+                  ),
+                  const SizedBox(height: 8),
+                  if (_error case final error?)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        error,
+                        style: TextStyle(color: colorScheme.error),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (_inviting)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              )
+            else
+              SliverList.builder(
+                itemCount: _peers.length,
+                itemBuilder: (_, i) {
+                  final p = _peers[i];
+                  return ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor: p.online
+                          ? Colors.green
+                          : Colors.grey[400],
+                      child: Text(
+                        p.displayName.isNotEmpty
+                            ? p.displayName.characters.first.toUpperCase()
+                            : '?',
+                      ),
+                    ),
+                    title: Text(p.displayName),
+                    onTap: () => _invite(p),
+                  );
+                },
+              ),
           ],
         ),
       ),
@@ -3125,6 +3144,8 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         Expanded(
           child: Text(
             _t('Could not load messages', 'Не удалось загрузить сообщения'),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
           ),
         ),
         TextButton(
@@ -3152,11 +3173,15 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
                       widget.peerId,
                       fallback: widget.peerName,
                     ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 16),
             ),
             if (widget.isGroup)
               Text(
                 _t('Group', 'Группа'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colorScheme.onSurfaceVariant,
                 ),
@@ -3202,7 +3227,16 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         child: LayoutBuilder(
           builder: (context, constraints) => Column(
             children: [
-              if (_historyError) _historyRetry(),
+              if (_historyError)
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: constraints.maxHeight * 0.4,
+                  ),
+                  child: SingleChildScrollView(
+                    primary: false,
+                    child: _historyRetry(),
+                  ),
+                ),
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
@@ -3298,7 +3332,10 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
               ),
               ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxHeight: constraints.maxHeight * 0.84,
+                  // Leave space for the retry action even with an expanded
+                  // multiline draft and a large software keyboard.
+                  maxHeight:
+                      constraints.maxHeight * (_historyError ? 0.55 : 0.84),
                 ),
                 child: SingleChildScrollView(
                   reverse: true,

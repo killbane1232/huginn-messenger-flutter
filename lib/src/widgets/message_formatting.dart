@@ -1,14 +1,44 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-enum MessageFormat {
-  bold('Жирный', '**', '**', LogicalKeyboardKey.keyB),
-  italic('Курсив', '__', '__', LogicalKeyboardKey.keyI),
-  code('Моноширинный', '```', '```', LogicalKeyboardKey.keyM, shift: true),
-  strike('Зачёркнутый', '~~', '~~', LogicalKeyboardKey.keyX, shift: true),
-  underline('Подчёркнутый', '<u>', '</u>', LogicalKeyboardKey.keyU),
-  spoiler('Спойлер', '||', '||', LogicalKeyboardKey.keyP, shift: true);
+typedef MessageTranslation = String Function(String en, String ru);
 
+enum MessageFormat {
+  bold('Bold', 'Жирный', '**', '**', LogicalKeyboardKey.keyB),
+  italic('Italic', 'Курсив', '__', '__', LogicalKeyboardKey.keyI),
+  code(
+    'Monospace',
+    'Моноширинный',
+    '```',
+    '```',
+    LogicalKeyboardKey.keyM,
+    shift: true,
+  ),
+  strike(
+    'Strikethrough',
+    'Зачёркнутый',
+    '~~',
+    '~~',
+    LogicalKeyboardKey.keyX,
+    shift: true,
+  ),
+  underline(
+    'Underline',
+    'Подчёркнутый',
+    '<u>',
+    '</u>',
+    LogicalKeyboardKey.keyU,
+  ),
+  spoiler(
+    'Spoiler',
+    'Спойлер',
+    '||',
+    '||',
+    LogicalKeyboardKey.keyP,
+    shift: true,
+  );
+
+  final String englishLabel;
   final String label;
   final String opening;
   final String closing;
@@ -16,6 +46,7 @@ enum MessageFormat {
   final bool shift;
 
   const MessageFormat(
+    this.englishLabel,
     this.label,
     this.opening,
     this.closing,
@@ -79,11 +110,38 @@ class MessageFormattingShortcuts extends StatelessWidget {
 
 class MessageFormattingContextMenu extends StatelessWidget {
   final EditableTextState editableTextState;
+  final MessageTranslation? translate;
 
   const MessageFormattingContextMenu({
     super.key,
     required this.editableTextState,
+    this.translate,
   });
+
+  String _t(String en, String ru) => translate?.call(en, ru) ?? ru;
+
+  // Keep the platform's callbacks and availability, but use the app language.
+  ContextMenuButtonItem _localized(ContextMenuButtonItem item) {
+    final label = switch (item.type) {
+      ContextMenuButtonType.cut => _t('Cut', 'Вырезать'),
+      ContextMenuButtonType.copy => _t('Copy', 'Копировать'),
+      ContextMenuButtonType.paste => _t('Paste', 'Вставить'),
+      ContextMenuButtonType.selectAll => _t('Select all', 'Выделить всё'),
+      ContextMenuButtonType.delete => _t('Delete', 'Удалить'),
+      ContextMenuButtonType.lookUp => _t('Look up', 'Найти в словаре'),
+      ContextMenuButtonType.searchWeb => _t(
+        'Search the web',
+        'Искать в интернете',
+      ),
+      ContextMenuButtonType.share => _t('Share', 'Поделиться'),
+      ContextMenuButtonType.liveTextInput => _t(
+        'Scan text',
+        'Сканировать текст',
+      ),
+      ContextMenuButtonType.custom => item.label,
+    };
+    return item.copyWith(label: label);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -92,11 +150,13 @@ class MessageFormattingContextMenu extends StatelessWidget {
     return AdaptiveTextSelectionToolbar.buttonItems(
       anchors: editableTextState.contextMenuAnchors,
       buttonItems: [
-        ...editableTextState.contextMenuButtonItems,
-        if (selection.isValid && !selection.isCollapsed)
+        ...editableTextState.contextMenuButtonItems.map(_localized),
+        if (!editableTextState.widget.readOnly &&
+            selection.isValid &&
+            !selection.isCollapsed)
           for (final format in MessageFormat.values)
             ContextMenuButtonItem(
-              label: format.label,
+              label: _t(format.englishLabel, format.label),
               onPressed: () {
                 editableTextState.hideToolbar();
                 format.apply(controller);

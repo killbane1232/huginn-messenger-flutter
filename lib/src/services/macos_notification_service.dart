@@ -7,6 +7,16 @@ class MacOSNotificationService {
 
   bool get notificationsEnabled => _notificationsEnabled;
 
+  Future<void> refreshPermissions() async {
+    try {
+      _notificationsEnabled =
+          (await _plugin.checkPermissions())?.isEnabled ?? false;
+    } catch (_) {
+      _notificationsEnabled = false;
+      rethrow;
+    }
+  }
+
   Future<String?> init({
     required void Function(String chatId) onNotificationTap,
   }) async {
@@ -23,8 +33,7 @@ class MacOSNotificationService {
       },
     );
     _ready = true;
-    _notificationsEnabled =
-        (await _plugin.checkPermissions())?.isEnabled ?? false;
+    await refreshPermissions();
     if (!_notificationsEnabled) {
       _notificationsEnabled =
           await _plugin.requestPermissions(alert: true, sound: true) ?? false;
@@ -38,7 +47,7 @@ class MacOSNotificationService {
     return null;
   }
 
-  Future<void> showMessage({
+  Future<bool> showMessage({
     required String chatId,
     required String peerName,
     required String text,
@@ -49,24 +58,23 @@ class MacOSNotificationService {
     payload: chatId,
   );
 
-  Future<void> showUpdate({
+  Future<bool> showUpdate({
     required int id,
     required String title,
     required String body,
     required String payload,
   }) => _show(id: id, title: title, body: body, payload: payload);
 
-  Future<void> _show({
+  Future<bool> _show({
     required int id,
     required String title,
     required String body,
     required String payload,
   }) async {
-    if (!_ready) return;
+    if (!_ready) return false;
     // Reflect changes made in System Settings without restarting the app.
-    _notificationsEnabled =
-        (await _plugin.checkPermissions())?.isEnabled ?? false;
-    if (!_notificationsEnabled) return;
+    await refreshPermissions();
+    if (!_notificationsEnabled) return false;
 
     await _plugin.show(
       id: id,
@@ -82,6 +90,7 @@ class MacOSNotificationService {
         threadIdentifier: payload,
       ),
     );
+    return true;
   }
 
   Future<bool?> openSettings() => _plugin.openAppNotificationSettings();

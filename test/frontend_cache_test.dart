@@ -33,6 +33,30 @@ void main() {
     cache = FrontendCache(db);
     await cache.open('first-profile');
   });
+  test('legacy invitation previews lose their raw payload on reopen', () async {
+    await db.writeCache('old', {
+      'preview:peer': jsonEncode({
+        'text': '__group_invite__:sensitive',
+        'msg_id': 'invite',
+        'chat_id': 'peer',
+      }),
+      'previews': jsonEncode({
+        'other': {
+          'text': '__group_invite__:sensitive',
+          'msg_id': 'old',
+          'chat_id': 'other',
+        },
+      }),
+    });
+    await cache.open('old');
+    await cache.flush();
+    expect(cache.previews['peer']!.groupInvitation!.status, 'legacy');
+    expect(cache.previews['other']!.text, isEmpty);
+    expect(
+      (await db.readCache('old')).values.join(),
+      isNot(contains('sensitive')),
+    );
+  });
   tearDown(() async {
     cache.dispose();
     await cache.flush();

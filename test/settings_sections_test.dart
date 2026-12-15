@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:huginn_messenger/huginn_messenger.dart';
 import 'package:huginn_messenger/main.dart';
+import 'package:huginn_messenger/src/services/account_login.dart';
 import 'package:huginn_messenger/src/services/frontend_database.dart';
 import 'package:huginn_messenger/src/services/appearance_settings.dart';
 
@@ -28,10 +29,10 @@ class SettingsTestService extends MessengerService {
   String get currentPeerKey => '${value.username}:key';
 
   @override
-  bool applyReloginSignature(String signature) {
-    if (signature != 'token') return false;
+  Future<AccountTransferResult> applyReloginSignature(String signature) async {
+    if (signature != 'token') return AccountTransferResult.failed;
     value = AppConfig(username: 'bob', chunkTtl: '1d');
-    return true;
+    return AccountTransferResult.restored;
   }
 
   @override
@@ -94,6 +95,14 @@ void main() {
       );
       await tester.tap(find.text('Apply'));
       await tester.pumpAndSettle();
+      if (token == 'bad') {
+        expect(
+          find.textContaining('Could not restore the account'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      }
       final updated = tester.widget<TextField>(username).controller!;
       expect(updated.text, token == 'bad' ? 'unfinished' : 'bob');
       expect(identical(original, updated), token == 'bad');
@@ -110,6 +119,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(service.value.chunkTtl, '1d');
   });
+
+  for (final ru in [false, true]) {
+    testWidgets('profile rejects UUID and blank names before saving, ru=$ru', (
+      tester,
+    ) async {
+      await service.appearanceSettings.update(locale: ru ? 'ru' : 'en');
+      await show(tester, const Size(390, 844));
+      await select(tester, 'profile');
+      final username = find.widgetWithText(
+        TextField,
+        ru ? 'Логин' : 'Username',
+      );
+      final save = find.text(ru ? 'Сохранить' : 'Save');
+      for (final invalid in ['  ', '550E8400-E29B-41D4-A716-446655440000']) {
+        await tester.enterText(username, invalid);
+        await tester.ensureVisible(save);
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            invalid.trim().isEmpty
+                ? (ru ? 'Введите логин' : 'Enter a login')
+                : (ru ? 'Логин не может быть UUID' : 'Login cannot be a UUID'),
+          ),
+          findsOneWidget,
+        );
+        expect(service.value.username, 'alice');
+      }
+      await tester.enterText(username, '  Алиса  ');
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(service.value.username, 'Алиса');
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets(
     'phone shows categories, profile saves independently, back returns to menu',

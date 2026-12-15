@@ -9,6 +9,7 @@ class RnsSetupScreen extends StatefulWidget {
     super.key,
     this.initial,
     this.initialError,
+    this.text,
     this.initialNotice,
     required this.onConnect,
     this.progress,
@@ -18,6 +19,7 @@ class RnsSetupScreen extends StatefulWidget {
   final VoidCallback? onCancel;
   final RnsSettings? initial;
   final String? initialError;
+  final String Function(String, String)? text;
   final String? initialNotice;
   final Future<void> Function(RnsSettings) onConnect;
 
@@ -26,6 +28,7 @@ class RnsSetupScreen extends StatefulWidget {
 }
 
 class _RnsSetupScreenState extends State<RnsSetupScreen> {
+  String _t(String en, String ru) => widget.text?.call(en, ru) ?? en;
   late final _destination = TextEditingController(
     text: widget.initial?.address ?? 'rns://',
   );
@@ -81,15 +84,27 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
         _port.text = '${settings.port}';
         _mode = settings.mode;
         _error = null;
-        _notice = 'RNS config imported. Review the settings and press Connect.';
+        _notice = _t(
+          'RNS config imported. Review the settings and press Connect.',
+          'Настройки RNS импортированы. Проверьте их и нажмите «Подключиться».',
+        );
       });
     } on FormatException catch (error) {
-      if (mounted) setState(() => _error = 'Import failed. ${error.message}');
+      if (mounted) {
+        setState(
+          () => _error = _t(
+            'Import failed. ${error.message}',
+            'Не удалось импортировать настройки. Проверьте содержимое файла.',
+          ),
+        );
+      }
     } catch (_) {
       if (mounted) {
         setState(
-          () => _error =
-              'Could not import the RNS config. Try selecting the file again.',
+          () => _error = _t(
+            'Could not import the RNS config. Try selecting the file again.',
+            'Не удалось импортировать настройки RNS. Попробуйте выбрать файл ещё раз.',
+          ),
         );
       }
     } finally {
@@ -101,20 +116,27 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
     final settings = _settingsFromForm();
     setState(() {
       _notice = null;
-      _error = settings.validationError;
+      _error = settings.localizedValidationError(_t);
     });
     if (_error != null) return;
     setState(() => _transferring = true);
     try {
       final saved = await RnsSettingsTransfer.exportSettings(settings);
       if (mounted && saved) {
-        setState(() => _notice = 'RNS config exported.');
+        setState(
+          () => _notice = _t(
+            'RNS config exported.',
+            'Настройки RNS экспортированы.',
+          ),
+        );
       }
     } catch (_) {
       if (mounted) {
         setState(
-          () => _error =
-              'Could not export the RNS config. Try saving the file again.',
+          () => _error = _t(
+            'Could not export the RNS config. Try saving the file again.',
+            'Не удалось экспортировать настройки RNS. Попробуйте сохранить файл ещё раз.',
+          ),
         );
       }
     } finally {
@@ -124,18 +146,27 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
 
   Future<void> _connect() async {
     final settings = _settingsFromForm();
-    setState(() => _error = settings.validationError);
+    setState(() => _error = settings.localizedValidationError(_t));
     if (_error != null) return;
     setState(() => _busy = true);
     try {
       await widget.onConnect(settings);
     } on RnsSearchCancelled {
-      if (mounted) setState(() => _error = 'Connection search cancelled.');
+      if (mounted) {
+        setState(
+          () => _error = _t(
+            'Connection search cancelled.',
+            'Поиск подключения отменён.',
+          ),
+        );
+      }
     } catch (error) {
       if (mounted) {
         setState(
-          () => _error =
-              'Connection failed. Check the RNS destination and selected network connection, then retry.\n$error',
+          () => _error = _t(
+            'Connection failed. Check the RNS destination and selected network connection, then retry.\n$error',
+            'Не удалось подключиться. Проверьте адрес RNS и выбранную сеть, затем повторите попытку.',
+          ),
         );
       }
     } finally {
@@ -161,13 +192,16 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
             padding: const EdgeInsets.all(24),
             children: [
               Text(
-                'Connect to Reticulum',
+                _t('Connect to Reticulum', 'Подключение к Reticulum'),
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
               const SizedBox(height: 12),
               Text(
                 widget.initialNotice ??
-                    'Enter the RNS destination of Muninn and choose how to join Reticulum.',
+                    _t(
+                      'Enter the RNS destination of Muninn and choose how to join Reticulum.',
+                      'Введите RNS-адрес Muninn и выберите способ подключения к Reticulum.',
+                    ),
               ),
               const SizedBox(height: 16),
               Wrap(
@@ -177,12 +211,12 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                   OutlinedButton.icon(
                     onPressed: _locked ? null : _importConfig,
                     icon: const Icon(Icons.file_upload_outlined),
-                    label: const Text('Import config'),
+                    label: Text(_t('Import config', 'Импорт настроек')),
                   ),
                   OutlinedButton.icon(
                     onPressed: _locked ? null : _exportConfig,
                     icon: const Icon(Icons.file_download_outlined),
-                    label: const Text('Export config'),
+                    label: Text(_t('Export config', 'Экспорт настроек')),
                   ),
                 ],
               ),
@@ -195,8 +229,8 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                 controller: _destination,
                 enabled: !_locked,
                 autocorrect: false,
-                decoration: const InputDecoration(
-                  labelText: 'Muninn destination',
+                decoration: InputDecoration(
+                  labelText: _t('Muninn destination', 'Адрес Muninn'),
                   hintText: 'rns://0123456789abcdef0123456789abcdef',
                   border: OutlineInputBorder(),
                 ),
@@ -206,13 +240,16 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                 key: ValueKey(_mode),
                 initialValue: _mode,
                 isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Connection',
+                decoration: InputDecoration(
+                  labelText: _t('Connection', 'Подключение'),
                   border: OutlineInputBorder(),
                 ),
                 items: [
                   for (final mode in RnsInterfaceMode.values)
-                    DropdownMenuItem(value: mode, child: Text(mode.label)),
+                    DropdownMenuItem(
+                      value: mode,
+                      child: Text(mode.localizedLabel(_t)),
+                    ),
                 ],
                 onChanged: _locked
                     ? null
@@ -223,29 +260,44 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
               ),
               if (_mode.usesAuto) ...[
                 const SizedBox(height: 12),
-                const Text(
-                  'Discovers Reticulum nodes on the same Wi-Fi or Ethernet network. No IP address is needed. Allow local network access when prompted.',
+                Text(
+                  _t(
+                    'Discovers Reticulum nodes on the same Wi-Fi or Ethernet network. No IP address is needed. Allow local network access when prompted.',
+                    'Узлы Reticulum в той же сети Wi-Fi или Ethernet определяются автоматически. IP-адрес не нужен. При запросе разрешите доступ к локальной сети.',
+                  ),
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  'If Muninn also runs on this computer with AutoInterface, use TCP in this app and AutoInterface on the other device.',
+                Text(
+                  _t(
+                    'If Muninn also runs on this computer with AutoInterface, use TCP in this app and AutoInterface on the other device.',
+                    'Если на этом компьютере уже запущен Muninn с AutoInterface, используйте здесь TCP, а на другом устройстве — AutoInterface.',
+                  ),
                 ),
               ],
               if (_mode.usesPublic) ...[
                 const SizedBox(height: 12),
-                const Text(
-                  'Measures TCP connection time for all suitable nodes from directory.rns.recipes, then checks Muninn through reachable nodes from fastest to slowest.',
+                Text(
+                  _t(
+                    'Measures TCP connection time for all suitable nodes from directory.rns.recipes, then checks Muninn through reachable nodes from fastest to slowest.',
+                    'Измеряем время TCP-подключения к узлам из directory.rns.recipes, затем проверяем доступность Muninn, начиная с самых быстрых узлов.',
+                  ),
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  'Muninn must also be reachable in the wider RNS network. A public node does not replace your Muninn server.',
+                Text(
+                  _t(
+                    'Muninn must also be reachable in the wider RNS network. A public node does not replace your Muninn server.',
+                    'Muninn должен быть доступен в общей сети RNS. Публичный узел не заменяет ваш сервер Muninn.',
+                  ),
                 ),
                 if (_loadedSettings?.mode == _mode &&
                     _loadedSettings!.host.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: Text(
-                      'Last selected: ${_loadedSettings!.nodeName} · ${_loadedSettings!.host}:${_loadedSettings!.port}',
+                      _t(
+                        'Last selected: ${_loadedSettings!.nodeName} · ${_loadedSettings!.host}:${_loadedSettings!.port}',
+                        'Предыдущий узел · ${_loadedSettings!.nodeName} · ${_loadedSettings!.host}:${_loadedSettings!.port}',
+                      ),
                     ),
                   ),
               ],
@@ -255,11 +307,13 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                   controller: _host,
                   enabled: !_locked,
                   autocorrect: false,
-                  decoration: const InputDecoration(
-                    labelText: 'TCP node host',
+                  decoration: InputDecoration(
+                    labelText: _t('TCP node host', 'Имя или IP-адрес TCP-узла'),
                     hintText: '192.168.1.10',
-                    helperText:
-                        'On Android, use the Mac’s LAN IP. Emulator: 10.0.2.2.',
+                    helperText: _t(
+                      'On Android, use the Mac’s LAN IP. Emulator: 10.0.2.2.',
+                      'На Android укажите локальный IP-адрес Mac. Для эмулятора используйте 10.0.2.2.',
+                    ),
                     helperMaxLines: 2,
                     border: OutlineInputBorder(),
                   ),
@@ -269,8 +323,8 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                   controller: _port,
                   enabled: !_locked,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'TCP node port',
+                  decoration: InputDecoration(
+                    labelText: _t('TCP node port', 'Порт TCP-узла'),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -285,7 +339,11 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
               const SizedBox(height: 24),
               FilledButton(
                 onPressed: _locked ? null : _connect,
-                child: Text(_busy ? 'Connecting…' : 'Connect'),
+                child: Text(
+                  _busy
+                      ? _t('Connecting…', 'Подключение…')
+                      : _t('Connect', 'Подключиться'),
+                ),
               ),
               if (_busy) ...[
                 if (widget.onCancel != null)
@@ -296,7 +354,11 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                             setState(() => _cancelling = true);
                             widget.onCancel!();
                           },
-                    child: Text(_cancelling ? 'Cancelling…' : 'Cancel search'),
+                    child: Text(
+                      _cancelling
+                          ? _t('Cancelling…', 'Отмена…')
+                          : _t('Cancel search', 'Отменить поиск'),
+                    ),
                   ),
                 const SizedBox(height: 16),
                 const LinearProgressIndicator(),
@@ -309,8 +371,14 @@ class _RnsSetupScreenState extends State<RnsSetupScreen> {
                 else
                   Text(
                     _mode.usesPublic
-                        ? 'Checks every suitable public node until Muninn is reached. You can cancel the search.'
-                        : 'Discovering the route can take up to a minute.',
+                        ? _t(
+                            'Checks every suitable public node until Muninn is reached. You can cancel the search.',
+                            'Проверяем публичные узлы, пока не найдём Muninn. Поиск можно отменить.',
+                          )
+                        : _t(
+                            'Discovering the route can take up to a minute.',
+                            'Поиск маршрута может занять до минуты.',
+                          ),
                   ),
               ],
             ],

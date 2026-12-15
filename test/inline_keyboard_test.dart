@@ -121,7 +121,12 @@ void main() {
         tester.getTopLeft(find.text('Карта')).dy,
         lessThan(tester.getTopLeft(find.text('Назад')).dy),
       );
-      await tester.tap(find.text('Назад'));
+      final button = tester.getCenter(find.text('Назад'));
+      await tester.tapAt(button);
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(find.bySemanticsLabel('Command queued'), findsOneWidget);
+      await tester.tapAt(button);
+      await tester.pump(const Duration(milliseconds: 510));
       await tester.pumpAndSettle();
       expect(service.presses, [('menu-id', 1, 1)]);
       expect(tester.widget<TextField>(input).controller!.text, 'draft');
@@ -170,7 +175,11 @@ void main() {
     await showChat(tester, service);
     await tester.tap(find.text('Карта'));
     await tester.pump();
-    expect(find.text('Не удалось отправить нажатие кнопки'), findsOneWidget);
+    expect(find.text('Could not send command. Try again.'), findsOneWidget);
     expect(find.text('Пещера'), findsOneWidget);
+    service.succeeds = true;
+    await tester.tap(find.text('Карта'));
+    await tester.pump(const Duration(milliseconds: 510));
+    expect(service.presses.length, 2);
   });
 }

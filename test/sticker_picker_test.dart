@@ -454,7 +454,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Reply'), findsOneWidget);
       expect(find.text('Forward'), findsOneWidget);
-      await tester.tap(find.text('Создать стикер из сообщения'));
+      await tester.tap(find.text('Create sticker from message'));
       await tester.pumpAndSettle();
       expect(tester.widget<TextFormField>(stickerText).controller!.text, body);
       await tester.tap(find.text('Создать новую категорию'));
@@ -564,7 +564,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Reply'), findsOneWidget);
-      expect(find.text('Создать стикер из сообщения'), findsNothing);
+      expect(find.text('Create sticker from message'), findsNothing);
     },
   );
 

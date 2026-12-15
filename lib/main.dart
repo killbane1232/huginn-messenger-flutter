@@ -7,6 +7,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'huginn_messenger.dart';
+import 'src/services/account_login.dart';
+import 'src/widgets/account_transfer_dialog.dart';
 import 'src/services/platform_service.dart';
 import 'src/services/connection_lifecycle.dart';
 import 'src/services/message_notification_dispatcher.dart';
@@ -14,8 +16,10 @@ import 'src/services/rns_settings_store.dart';
 import 'src/services/rns_connector.dart';
 import 'src/widgets/rns_setup_screen.dart';
 import 'src/services/notification_service.dart';
+import 'src/widgets/notification_settings_panel.dart';
 import 'src/widgets/downloads_screen.dart';
 import 'src/widgets/forward_picker.dart';
+import 'src/widgets/group_invitation_card.dart';
 import 'src/widgets/attachment_progress.dart';
 import 'src/widgets/attachment_details.dart';
 import 'src/services/attachment_batch.dart';
@@ -31,6 +35,7 @@ import 'src/widgets/chat_date_separator.dart';
 import 'src/widgets/message_markdown_text.dart';
 import 'src/widgets/message_formatting.dart';
 import 'src/widgets/message_input_shortcuts.dart';
+import 'src/widgets/message_actions_focus.dart';
 import 'src/widgets/message_input_settings_tile.dart';
 import 'src/models/chat_folder.dart';
 import 'src/widgets/chat_folder_navigation.dart';
@@ -68,14 +73,6 @@ String _formatTime(DateTime dt) {
   final h = localTime.hour.toString().padLeft(2, '0');
   final m = localTime.minute.toString().padLeft(2, '0');
   return '$h:$m';
-}
-
-bool _needsLoginSetup(String? username) {
-  final value = username?.trim() ?? '';
-  if (value.isEmpty) return true;
-  return RegExp(
-    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
-  ).hasMatch(value);
 }
 
 class HuginnApp extends StatefulWidget {
@@ -120,9 +117,14 @@ class _HuginnAppState extends State<HuginnApp> {
   String? _pendingNotificationChatId;
   bool _notificationNavigationScheduled = false;
   late final _notificationDispatcher = MessageNotificationDispatcher(_service);
-  final _updateMonitor = AppUpdateMonitor();
+  late final _updateMonitor = AppUpdateMonitor(
+    database: _service.frontendDatabase,
+  );
   bool _notificationsReady = false;
   Future<void>? _notificationInitialization;
+  AppLifecycleListener? _notificationLifecycle;
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _permissionWarning;
+  bool _permissionWarningVisible = false;
   GlobalKey<_SettingsScreenState>? _updatesScreenKey;
   Route<void>? _updatesRoute;
   Future<void>? _updatesNavigation;
@@ -132,6 +134,16 @@ class _HuginnAppState extends State<HuginnApp> {
     super.initState();
     WidgetsBinding.instance.addObserver(_connectionLifecycle);
     _notificationDispatcher.start();
+    if (Platform.isMacOS) {
+      // Switching to System Settings can leave the window visible but inactive.
+      _notificationLifecycle = AppLifecycleListener(
+        onResume: () {
+          if (_notificationsReady && !_loading && !_needsNetwork) {
+            _refreshNotifications();
+          }
+        },
+      );
+    }
     _init();
   }
 
@@ -155,6 +167,7 @@ class _HuginnAppState extends State<HuginnApp> {
   void dispose() {
     WidgetsBinding.instance.removeObserver(_connectionLifecycle);
     _rnsProgress.dispose();
+    _notificationLifecycle?.dispose();
     _notificationDispatcher.dispose();
     _updateMonitor.dispose();
     unawaited(_background.dispose());
@@ -328,7 +341,10 @@ class _HuginnAppState extends State<HuginnApp> {
       if (mounted) {
         setState(() {
           _loading = false;
-          _error = 'Could not start Huginn: $error';
+          _error = _service.appearanceSettings.text(
+            'Could not start Huginn: $error',
+            'Не удалось запустить Huginn. Проверьте настройки подключения.',
+          );
         });
       }
     }
@@ -341,12 +357,16 @@ class _HuginnAppState extends State<HuginnApp> {
       _loading = false;
       _needsNetwork = false;
       _error = null;
-      _needsLogin = _needsLoginSetup(_service.currentUsername);
+      _needsLogin = _service.needsLoginSetup;
     });
     _scheduleNotificationNavigation();
   }
 
   Future<void> _connectRns(RnsSettings settings) async {
+    _rnsProgress.value = _service.appearanceSettings.text(
+      'Connecting to Reticulum…',
+      'Подключение к Reticulum…',
+    );
     final store = await widget.openSettings();
     final connector = RnsConnector.forService(_service, store);
     _rnsConnector = connector;
@@ -365,9 +385,28 @@ class _HuginnAppState extends State<HuginnApp> {
     _showConnectedSession();
   }
 
+  Future<void> _changeLoginConnection() async {
+    await _navigatorKey.currentState?.push<void>(
+      MaterialPageRoute(
+        builder: (route) => RnsSetupScreen(
+          initial: _rnsSettings,
+          text: _service.appearanceSettings.text,
+          progress: _rnsProgress,
+          onCancel: _cancelRnsSearch,
+          onConnect: (settings) async {
+            await _connectRns(settings);
+            if (route.mounted) Navigator.of(route).pop();
+          },
+        ),
+      ),
+    );
+  }
+
   void _cancelRnsSearch() {
-    _rnsProgress.value =
-        'Cancelling search and restoring the previous connection…';
+    _rnsProgress.value = _service.appearanceSettings.text(
+      'Cancelling search and restoring the previous connection…',
+      'Отменяем поиск и восстанавливаем предыдущее подключение…',
+    );
     _rnsConnector?.cancel();
   }
 
@@ -375,13 +414,20 @@ class _HuginnAppState extends State<HuginnApp> {
     // Neither a foreground-service restriction nor a permission prompt
     // should defer the RNS wake-up or the other platform task.
     unawaited(_background.ensureStarted(_service.wakeConnections));
+    _refreshNotifications();
+  }
+
+  void _refreshNotifications() {
     _notificationInitialization ??= _initializeNotifications().whenComplete(
       () => _notificationInitialization = null,
     );
   }
 
   Future<void> _initializeNotifications() async {
+    if (Platform.isMacOS) _notificationDispatcher.pauseForPermissionCheck();
     try {
+      await _service.notificationPreferences.load();
+      if (!mounted) return;
       final hasActivity = await _background.hasActivity();
       if (!mounted) return;
       final initialization = widget.initializeNotifications(
@@ -405,31 +451,61 @@ class _HuginnAppState extends State<HuginnApp> {
       debugPrint('Failed to initialize notifications: $error');
       debugPrintStack(stackTrace: stackTrace);
       if (mounted) {
+        if (_notificationsReady) _notificationDispatcher.ready();
         _scaffoldMessengerKey.currentState?.showSnackBar(
-          const SnackBar(content: Text('Failed to initialize notifications.')),
+          SnackBar(
+            content: Text(
+              _service.appearanceSettings.text(
+                'Failed to initialize notifications.',
+                'Не удалось включить уведомления.',
+              ),
+            ),
+          ),
         );
       }
     }
   }
 
   void _showNotificationPermissionWarning() {
-    if (NotificationService.notificationsEnabled) return;
+    if (!NotificationService.needsPermission) {
+      if (_permissionWarningVisible) _permissionWarning?.close();
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _scaffoldMessengerKey.currentState?.showSnackBar(
+      if (!mounted ||
+          !NotificationService.needsPermission ||
+          _permissionWarning != null) {
+        return;
+      }
+      final t = _service.appearanceSettings.text;
+      final system = Platform.isMacOS ? 'macOS' : 'Android';
+      final warning = _scaffoldMessengerKey.currentState?.showSnackBar(
         SnackBar(
+          onVisible: () {
+            // A warning may be queued behind a different snackbar.
+            _permissionWarningVisible = true;
+            if (!NotificationService.needsPermission) {
+              _permissionWarning?.close();
+            }
+          },
           content: Text(
-            Platform.isMacOS
-                ? 'Message notifications are disabled in macOS System Settings.'
-                : 'Message notifications are disabled in Android settings.',
+            t(
+              'Message notifications are disabled in $system settings.',
+              'Уведомления о сообщениях отключены в настройках $system.',
+            ),
           ),
           duration: const Duration(seconds: 12),
           action: SnackBarAction(
-            label: 'Settings',
+            label: t('Settings', 'Настройки'),
             onPressed: PlatformService.openNotificationSettings,
           ),
         ),
       );
+      _permissionWarning = warning;
+      warning?.closed.then((_) {
+        _permissionWarning = null;
+        _permissionWarningVisible = false;
+      });
     });
   }
 
@@ -473,6 +549,7 @@ class _HuginnAppState extends State<HuginnApp> {
               )
             : _needsNetwork
             ? RnsSetupScreen(
+                text: _service.appearanceSettings.text,
                 initial: _rnsSettings,
                 initialNotice: _service.appearanceSettings.text(
                   'Huginn uses Reticulum. Enter your Muninn RNS destination or import your settings. Your existing account and messages will be kept.',
@@ -490,11 +567,21 @@ class _HuginnAppState extends State<HuginnApp> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('Error: $_error'),
+                      Text(
+                        _service.appearanceSettings.text(
+                          'Error: $_error',
+                          'Ошибка. $_error',
+                        ),
+                      ),
                       const SizedBox(height: 16),
                       FilledButton(
                         onPressed: _init,
-                        child: const Text('Retry'),
+                        child: Text(
+                          _service.appearanceSettings.text(
+                            'Retry',
+                            'Повторить',
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -503,6 +590,7 @@ class _HuginnAppState extends State<HuginnApp> {
             : _needsLogin
             ? FirstLoginScreen(
                 service: _service,
+                onChangeConnection: _changeLoginConnection,
                 onComplete: () {
                   if (mounted) {
                     setState(() => _needsLogin = false);
@@ -519,11 +607,13 @@ class _HuginnAppState extends State<HuginnApp> {
 class FirstLoginScreen extends StatefulWidget {
   final MessengerService service;
   final VoidCallback onComplete;
+  final VoidCallback? onChangeConnection;
 
   const FirstLoginScreen({
     super.key,
     required this.service,
     required this.onComplete,
+    this.onChangeConnection,
   });
 
   @override
@@ -534,6 +624,8 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
   final _loginCtrl = TextEditingController();
   bool _busy = false;
   bool _retryConnection = false;
+  bool _restored = false;
+  bool _showingTransfer = false;
   String? _error;
 
   @override
@@ -548,12 +640,11 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
   Future<void> _saveLogin() async {
     if (_busy) return;
     final login = _loginCtrl.text.trim();
-    if (login.isEmpty || _needsLoginSetup(login)) {
+    final error = widget.service.appearanceSettings.accountLoginError(login);
+    if (error != null) {
       setState(() {
         _retryConnection = false;
-        _error = login.isEmpty
-            ? _t('Enter a login', 'Введите логин')
-            : _t('Login cannot be a UUID', 'Логин не может быть UUID');
+        _error = error;
       });
       return;
     }
@@ -588,34 +679,54 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
     }
   }
 
-  Future<void> _scanReloginQr() async {
-    if (!Platform.isAndroid) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('QR scanning is only available on Android'),
-        ),
-      );
-      return;
-    }
-
-    final signature = await Navigator.of(context).push<String>(
-      MaterialPageRoute(builder: (_) => const _ReloginQrScannerScreen()),
-    );
-    if (!mounted || signature == null || signature.trim().isEmpty) return;
-
+  Future<void> _restore({bool scan = false}) async {
+    if (_busy) return;
     setState(() {
       _busy = true;
+      _showingTransfer = !_restored;
       _error = null;
     });
-    final ok = widget.service.applyReloginSignature(signature.trim());
-    if (!mounted) return;
-    if (ok && !_needsLoginSetup(widget.service.currentUsername)) {
-      widget.onComplete();
-    } else {
-      setState(() {
-        _busy = false;
-        _error = 'Failed to apply relogin QR code';
-      });
+    try {
+      if (_restored) {
+        bool ready;
+        try {
+          ready =
+              widget.service.isReady ||
+              await widget.service.recoverRnsConnection();
+        } catch (_) {
+          ready = false;
+        }
+        if (!mounted) return;
+        if (ready) {
+          widget.onComplete();
+        } else {
+          _error = _t(
+            'Could not reconnect. Try again.',
+            'Не удалось подключиться. Повторите попытку.',
+          );
+        }
+        return;
+      }
+      String? key;
+      if (scan) {
+        key = await _scanAccountKey(context, widget.service);
+        if (!mounted || key == null) return;
+      }
+      final result = await showAccountTransfer(
+        context,
+        widget.service,
+        scannedKey: key,
+      );
+      if (!mounted) return;
+      if (result == AccountTransferResult.restored) widget.onComplete();
+      _restored = result == AccountTransferResult.reconnect;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _showingTransfer = false;
+        });
+      }
     }
   }
 
@@ -636,70 +747,108 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
                   const SizedBox(height: 20),
                   MuninnConnectionIndicator(service: widget.service),
                   Text(
-                    'Welcome to Huginn',
+                    _t('Welcome to Huginn', 'Добро пожаловать в Huginn'),
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Choose a login or restore your identity from another device.',
+                    _restored
+                        ? widget.service.appearanceSettings.accountReconnect
+                        : _t(
+                            'Choose a login or restore your identity from another device.',
+                            'Выберите логин или перенесите аккаунт с другого устройства.',
+                          ),
                     textAlign: TextAlign.center,
                     style: TextStyle(color: colorScheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 28),
-                  TextField(
-                    controller: _loginCtrl,
-                    autofocus: true,
-                    enabled: !_busy,
-                    textInputAction: TextInputAction.done,
-                    decoration: InputDecoration(
-                      labelText: 'Login',
-                      hintText: 'Your login',
-                      prefixIcon: const Icon(Icons.person_outline),
-                      border: const OutlineInputBorder(),
-                      errorText: _error,
-                      errorMaxLines: 3,
+                  if (_restored) ...[
+                    if (_error != null)
+                      Text(_error!, style: TextStyle(color: colorScheme.error)),
+                    FilledButton(
+                      onPressed: _busy ? null : _restore,
+                      child: Text(_t('Reconnect', 'Подключиться')),
                     ),
-                    onSubmitted: (_) => _saveLogin(),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      onPressed: _busy ? null : _saveLogin,
-                      child: Text(
-                        _retryConnection
-                            ? _t(
-                                'Reconnect and retry',
-                                'Подключиться и повторить',
-                              )
-                            : _t('Continue', 'Продолжить'),
+                  ] else ...[
+                    TextField(
+                      controller: _loginCtrl,
+                      autofocus: true,
+                      enabled: !_busy,
+                      textInputAction: TextInputAction.done,
+                      decoration: InputDecoration(
+                        labelText: _t('Login', 'Логин'),
+                        hintText: _t('Your login', 'Ваш логин'),
+                        prefixIcon: const Icon(Icons.person_outline),
+                        border: const OutlineInputBorder(),
+                        errorText: _error,
+                        errorMaxLines: 3,
                       ),
+                      onSubmitted: (_) => _saveLogin(),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      const Expanded(child: Divider()),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: _busy ? null : _saveLogin,
                         child: Text(
-                          'or',
-                          style: TextStyle(color: colorScheme.onSurfaceVariant),
+                          _retryConnection
+                              ? _t(
+                                  'Reconnect and retry',
+                                  'Подключиться и повторить',
+                                )
+                              : _t('Continue', 'Продолжить'),
                         ),
                       ),
-                      const Expanded(child: Divider()),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: _busy ? null : _scanReloginQr,
-                      icon: const Icon(Icons.qr_code_scanner),
-                      label: const Text('Scan relogin QR code'),
                     ),
-                  ),
-                  if (_busy) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        const Expanded(child: Divider()),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Text(
+                            _t('or', 'или'),
+                            style: TextStyle(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        const Expanded(child: Divider()),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: _busy ? null : _restore,
+                        icon: const Icon(Icons.key),
+                        label: Text(_t('Apply key', 'Ввести ключ')),
+                      ),
+                    ),
+                    if (Platform.isAndroid)
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: _busy ? null : () => _restore(scan: true),
+                          icon: const Icon(Icons.qr_code_scanner),
+                          label: Text(
+                            _t(
+                              'Scan relogin QR code',
+                              'Сканировать QR-код для входа',
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                  if (widget.onChangeConnection != null)
+                    TextButton.icon(
+                      onPressed: _busy ? null : widget.onChangeConnection,
+                      icon: const Icon(Icons.settings_ethernet),
+                      label: Text(
+                        _t('Change connection', 'Изменить подключение'),
+                      ),
+                    ),
+                  if (_busy && !_showingTransfer) ...[
                     const SizedBox(height: 20),
                     const CircularProgressIndicator(),
                   ],
@@ -738,6 +887,10 @@ class _AccountHome extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<_AccountHome> {
+  String _t(String en, String ru) =>
+      widget.service.appearanceSettings.text(en, ru);
+  List<ChatMessage> _invitations = [];
+
   bool get _sameAccount =>
       identical(widget.session, widget.service.account.value);
   String? _selectedFolderId;
@@ -945,7 +1098,13 @@ class _HomeScreenState extends State<_AccountHome> {
   void _loadGroups() {
     if (!mounted || !_sameAccount) return;
     final groups = widget.service.getGroups();
-    if (mounted && _sameAccount) setState(() => _groups = groups);
+    final invitations = widget.service.getGroupInvitations();
+    if (mounted && _sameAccount) {
+      setState(() {
+        _groups = groups;
+        _invitations = invitations;
+      });
+    }
   }
 
   void _loadPeers() {
@@ -1087,17 +1246,62 @@ class _HomeScreenState extends State<_AccountHome> {
     }
   }
 
+  Future<void> _showInvitations() async {
+    final pending = List.of(_invitations);
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: Text(_t('Group invitations', 'Приглашения в группы')),
+          content: SizedBox(
+            width: 400,
+            child: ListView.separated(
+              shrinkWrap: true,
+              itemCount: pending.length,
+              separatorBuilder: (_, _) => const Divider(),
+              itemBuilder: (_, i) {
+                final msg = pending[i];
+                return GroupInvitationCard(
+                  key: ValueKey(msg.msgId),
+                  service: widget.service,
+                  message: msg,
+                  sender: _peerLoginForDisplay(
+                    widget.service.peers,
+                    msg.authorKey.isEmpty ? msg.from : msg.authorKey,
+                  ),
+                  onResolved: (updated) {
+                    if (!mounted || !_sameAccount) return;
+                    update(() => pending.removeAt(i));
+                    _rememberLastMessage(updated.chatId, updated);
+                    _loadGroups();
+                    if (pending.isEmpty) Navigator.pop(context);
+                  },
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(_t('Close', 'Закрыть')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _createGroup() async {
     final nameCtrl = TextEditingController();
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Create group chat'),
+        title: Text(_t('Create group chat', 'Создать группу')),
         content: TextField(
           controller: nameCtrl,
           autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'Group name',
+          decoration: InputDecoration(
+            hintText: _t('Group name', 'Название группы'),
             border: OutlineInputBorder(),
           ),
           onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
@@ -1105,11 +1309,11 @@ class _HomeScreenState extends State<_AccountHome> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
+            child: Text(_t('Cancel', 'Отмена')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, nameCtrl.text.trim()),
-            child: const Text('Create'),
+            child: Text(_t('Create', 'Создать')),
           ),
         ],
       ),
@@ -1119,13 +1323,21 @@ class _HomeScreenState extends State<_AccountHome> {
     if (mounted && _sameAccount) {
       if (group != null) {
         _loadGroups();
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Group "$name" created')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _t('Group "$name" created', 'Группа «$name» создана'),
+            ),
+          ),
+        );
       } else {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Failed to create group')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _t('Failed to create group', 'Не удалось создать группу'),
+            ),
+          ),
+        );
       }
     }
   }
@@ -1152,6 +1364,15 @@ class _HomeScreenState extends State<_AccountHome> {
         bottom: MuninnConnectionIndicator(service: widget.service),
         centerTitle: true,
         actions: [
+          if (_invitations.isNotEmpty)
+            IconButton(
+              tooltip: _t('Group invitations', 'Приглашения в группы'),
+              icon: Badge.count(
+                count: _invitations.length,
+                child: const Icon(Icons.group_add_outlined),
+              ),
+              onPressed: _showInvitations,
+            ),
           if (_previewErrors.isNotEmpty)
             IconButton(
               tooltip: widget.service.appearanceSettings.text(
@@ -1164,7 +1385,7 @@ class _HomeScreenState extends State<_AccountHome> {
           DownloadsButton(service: widget.service),
           IconButton(
             icon: const Icon(Icons.settings),
-            tooltip: 'Settings',
+            tooltip: _t('Settings', 'Настройки'),
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(
@@ -1177,7 +1398,7 @@ class _HomeScreenState extends State<_AccountHome> {
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _createGroup,
         icon: const Icon(Icons.group_add),
-        label: const Text('New group'),
+        label: Text(_t('New group', 'Новая группа')),
       ),
       body: SafeArea(
         top: false,
@@ -1270,10 +1491,10 @@ class _HomeScreenState extends State<_AccountHome> {
       return _emptyState(
         _searching ? Icons.search_off : Icons.chat_bubble_outline,
         _searching
-            ? 'No peers or groups found'
+            ? _t('No peers or groups found', 'Пиры и группы не найдены')
             : folder != null
-            ? 'No chats in this folder'
-            : 'No conversations yet',
+            ? _t('No chats in this folder', 'В этой папке пока нет чатов')
+            : _t('No conversations yet', 'У вас пока нет чатов'),
       );
     }
 
@@ -1370,7 +1591,7 @@ class _HomeScreenState extends State<_AccountHome> {
         ),
         title: Text(name),
         subtitle: Text(
-          lastMessage?.preview ??
+          lastMessage?.localizedPreview(_t) ??
               widget.service.appearanceSettings.text(
                 'Notes and files for yourself',
                 'Заметки и файлы для себя',
@@ -1422,8 +1643,8 @@ class _HomeScreenState extends State<_AccountHome> {
                   'Сообщений пока нет',
                 )
               : author.isEmpty
-              ? message.preview
-              : '$author: ${message.preview}',
+              ? message.localizedPreview(_t)
+              : '$author: ${message.localizedPreview(_t)}',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
@@ -1505,7 +1726,9 @@ class _HomeScreenState extends State<_AccountHome> {
           style: const TextStyle(fontWeight: FontWeight.w500),
         ),
         subtitle: Text(
-          lastMessage?.preview ?? 'No messages yet',
+          lastMessage == null
+              ? _t('No messages yet', 'Сообщений пока нет')
+              : lastMessage.localizedPreview(_t),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
@@ -1521,8 +1744,8 @@ class _HomeScreenState extends State<_AccountHome> {
                     color: Colors.green.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: const Text(
-                    'online',
+                  child: Text(
+                    _t('online', 'в сети'),
                     style: TextStyle(fontSize: 11, color: Colors.green),
                   ),
                 )
@@ -1554,10 +1777,10 @@ class _HomeScreenState extends State<_AccountHome> {
       children: [
         if (status != null) ...[status, const SizedBox(width: 12)],
         Tooltip(
-          message: 'Unread messages',
+          message: _t('Unread messages', 'Непрочитанные сообщения'),
           excludeFromSemantics: true,
           child: Semantics(
-            label: 'Unread messages',
+            label: _t('Unread messages', 'Непрочитанные сообщения'),
             child: Container(
               key: ValueKey('unread:$chatId'),
               width: 10,
@@ -1613,13 +1836,13 @@ class _HomeScreenState extends State<_AccountHome> {
               ),
             ),
           ),
-        const PopupMenuItem(
+        PopupMenuItem(
           value: 'folders',
           child: Row(
             children: [
               Icon(Icons.folder_outlined),
               SizedBox(width: 12),
-              Text('Add to folders'),
+              Text(_t('Add to folders', 'Добавить в папки')),
             ],
           ),
         ),
@@ -1752,6 +1975,9 @@ class _InviteDialogState extends State<_InviteDialog> {
   List<Peer> _peers = [];
   final _searchCtrl = TextEditingController();
   bool _inviting = false;
+  String? _error;
+  String _t(String en, String ru) =>
+      widget.service.appearanceSettings.text(en, ru);
   bool _searching = false;
   StreamSubscription<List<Peer>>? _peersSub;
 
@@ -1792,17 +2018,45 @@ class _InviteDialogState extends State<_InviteDialog> {
   }
 
   Future<void> _invite(Peer peer) async {
-    setState(() => _inviting = true);
-    final ok = widget.service.inviteToGroup(widget.groupUid, peer.key);
-    if (mounted) {
+    if (_inviting) return;
+    setState(() {
+      _error = null;
+      _inviting = true;
+    });
+    final generation = widget.service.runtimeGeneration;
+    var ok = false;
+    try {
+      // Let the dialog paint the busy state before enqueueing the invitation.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || generation != widget.service.runtimeGeneration) return;
+      ok = widget.service.inviteToGroup(widget.groupUid, peer.key);
+    } catch (_) {
+      ok = false;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _inviting = false;
+          if (!ok) {
+            _error = _t(
+              'Could not send invitation. Try again.',
+              'Не удалось отправить приглашение. Повторите попытку.',
+            );
+          }
+        });
+      }
+    }
+    if (ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            ok ? 'Invited ${peer.displayName}' : 'Failed to invite',
+            _t(
+              'Invited ${peer.displayName}',
+              'Приглашение для ${peer.displayName} отправлено',
+            ),
           ),
         ),
       );
-      if (ok) Navigator.pop(context);
+      Navigator.pop(context);
     }
   }
 
@@ -1812,7 +2066,7 @@ class _InviteDialogState extends State<_InviteDialog> {
     final colorScheme = theme.colorScheme;
 
     return AlertDialog(
-      title: const Text('Invite to group'),
+      title: Text(_t('Invite to group', 'Пригласить в группу')),
       backgroundColor: colorScheme.surface,
       content: SizedBox(
         width: double.maxFinite,
@@ -1838,6 +2092,11 @@ class _InviteDialogState extends State<_InviteDialog> {
               onChanged: _search,
             ),
             const SizedBox(height: 8),
+            if (_error case final error?)
+              Semantics(
+                liveRegion: true,
+                child: Text(error, style: TextStyle(color: colorScheme.error)),
+              ),
             _inviting
                 ? const Padding(
                     padding: EdgeInsets.all(24),
@@ -1872,7 +2131,7 @@ class _InviteDialogState extends State<_InviteDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
+          child: Text(_t('Cancel', 'Отмена')),
         ),
       ],
     );
@@ -1932,6 +2191,12 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
   final _pendingMessageEdits = <String, ChatMessage>{};
   final _retrying = <String>{};
   final _pendingReads = <String, ChatMessage>{};
+  // Keep the reversed list unchanged while reading older messages. Inserting
+  // variable-height rows at index zero would move the visible conversation.
+  final _arrivals = <String, ChatMessage>{};
+  bool _atLatest = true;
+  static const double _followDistance = 56;
+
   bool _loading = true;
   bool _loadingMore = false;
   bool _historyReady = false;
@@ -2032,6 +2297,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     final foreground =
         lifecycle == null || lifecycle == AppLifecycleState.resumed;
     if (_historyReady &&
+        _atLatest &&
         foreground &&
         (ModalRoute.isCurrentOf(context) ?? true)) {
       widget.service.activeChat.show(this, widget.peerId);
@@ -2043,6 +2309,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
   void _markReadIfVisible() {
     if (!mounted ||
         !_historyReady ||
+        !_atLatest ||
         _account != widget.service.account.value) {
       return;
     }
@@ -2111,7 +2378,11 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              widget.service.lastSendError ?? 'Failed to queue message',
+              widget.service.lastSendError ??
+                  _t(
+                    'Failed to queue message',
+                    'Не удалось поставить сообщение в очередь',
+                  ),
             ),
           ),
         );
@@ -2175,15 +2446,19 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
       _draft.reply = null;
     }
     if (!ok && mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Failed to send sticker')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _t('Failed to send sticker', 'Не удалось отправить стикер'),
+          ),
+        ),
+      );
     }
     return ok;
   }
 
   String _messagePreview(ChatMessage message) {
-    return message.preview;
+    return message.localizedPreview(_t);
   }
 
   String _replyText(ChatMessage message, String body) {
@@ -2285,21 +2560,21 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         if (widget.service.isOwnMessage(message) &&
             !message.isHidden &&
             message.msgId.isNotEmpty)
-          const PopupMenuItem(
+          PopupMenuItem(
             value: _MessageAction.edit,
             child: ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(Icons.edit_outlined),
-              title: Text('Редактировать'),
+              title: Text(_t('Edit', 'Редактировать')),
             ),
           ),
         if (body.trim().isNotEmpty)
-          const PopupMenuItem(
+          PopupMenuItem(
             value: _MessageAction.copy,
             child: ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(Icons.copy_outlined),
-              title: Text('Скопировать текст'),
+              title: Text(_t('Copy text', 'Скопировать текст')),
             ),
           ),
         if (message.sendFailed && widget.service.isOwnMessage(message)) ...[
@@ -2320,29 +2595,34 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
             ),
           ),
         ] else ...[
-          const PopupMenuItem(
+          PopupMenuItem(
             value: _MessageAction.reply,
             child: ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(Icons.reply),
-              title: Text('Reply'),
+              title: Text(_t('Reply', 'Ответить')),
             ),
           ),
-          const PopupMenuItem(
+          PopupMenuItem(
             value: _MessageAction.forward,
             child: ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(Icons.forward),
-              title: Text('Forward'),
+              title: Text(_t('Forward', 'Переслать')),
             ),
           ),
           if (body.trim().isNotEmpty)
-            const PopupMenuItem(
+            PopupMenuItem(
               value: _MessageAction.createSticker,
               child: ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(Icons.add_reaction_outlined),
-                title: Text('Создать стикер из сообщения'),
+                title: Text(
+                  _t(
+                    'Create sticker from message',
+                    'Создать стикер из сообщения',
+                  ),
+                ),
               ),
             ),
         ],
@@ -2360,13 +2640,17 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         try {
           await Clipboard.setData(ClipboardData(text: body));
           if (!mounted) return;
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('Текст скопирован')));
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(_t('Text copied', 'Текст скопирован'))),
+          );
         } catch (_) {
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Не удалось скопировать текст')),
+            SnackBar(
+              content: Text(
+                _t('Could not copy text', 'Не удалось скопировать текст'),
+              ),
+            ),
           );
         }
       case _MessageAction.createSticker:
@@ -2658,9 +2942,12 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
         _deletedMessageIds.contains(message.msgId)) {
       return;
     }
-    if (!edited) {
-      _pendingReads[message.msgId] = message;
-      _markReadIfVisible();
+    final waiting = _arrivals[message.msgId];
+    if (waiting != null) {
+      if (message.shouldReplace(waiting)) {
+        _arrivals[message.msgId] = message;
+      }
+      return;
     }
     final existing = message.msgId.isEmpty
         ? -1
@@ -2673,7 +2960,10 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
       return;
     }
     if (edited) {
-      if (_loading || _loadingMore || message.delivery != null) {
+      if (_loading ||
+          _loadingMore ||
+          message.delivery != null ||
+          message.groupInvitation != null) {
         final pending = _pendingMessageEdits[message.msgId];
         if (pending == null || message.shouldReplace(pending)) {
           _pendingMessageEdits[message.msgId] = message;
@@ -2687,12 +2977,25 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
       return;
     }
     final pending = _pendingMessageEdits.remove(message.msgId);
-    setState(() {
-      _msgs.add(
-        pending != null && pending.shouldReplace(message) ? pending : message,
+    final latest = pending != null && pending.shouldReplace(message)
+        ? pending
+        : message;
+    _pendingReads[message.msgId] = latest;
+    if (!_atLatest && !widget.service.isOwnMessage(message)) {
+      setState(
+        () =>
+            _arrivals[message.msgId.isEmpty
+                    ? 'legacy-${_arrivals.length}'
+                    : message.msgId] =
+                latest,
       );
+      return;
+    }
+    setState(() {
+      _msgs.add(latest);
       _msgs.sort(ChatMessage.compareHistory);
     });
+    _markReadIfVisible();
     _scrollToBottom();
   }
 
@@ -2701,6 +3004,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     setState(() {
       _deletedMessageIds.add(msgId);
       _pendingReads.remove(msgId);
+      _arrivals.remove(msgId);
       _pendingMessageEdits.remove(msgId);
       _msgs.removeWhere((message) => message.msgId == msgId);
       if (_replyingTo?.msgId == msgId) _draft.reply = null;
@@ -2727,6 +3031,19 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
   }
 
   void _onScroll() {
+    final atLatest = _scrollCtrl.position.extentBefore <= _followDistance;
+    if (_atLatest != atLatest) {
+      _atLatest = atLatest;
+      if (_atLatest && _arrivals.isNotEmpty) {
+        setState(() {
+          _mergeHistory(_arrivals.values.toList());
+          _arrivals.clear();
+        });
+        _scrollToBottom();
+      }
+      _updateChatVisibility();
+      if (_atLatest) _markReadIfVisible();
+    }
     if (_scrollCtrl.position.extentAfter <= 100 &&
         !_historyError &&
         !_loadingMore &&
@@ -2839,7 +3156,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
             ),
             if (widget.isGroup)
               Text(
-                'Group',
+                _t('Group', 'Группа'),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colorScheme.onSurfaceVariant,
                 ),
@@ -2875,74 +3192,135 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
           if (widget.isGroup)
             IconButton(
               icon: const Icon(Icons.person_add),
-              tooltip: 'Invite to group',
+              tooltip: _t('Invite to group', 'Пригласить в группу'),
               onPressed: _invite,
             ),
         ],
       ),
       body: SafeArea(
         top: false,
-        child: Column(
-          children: [
-            if (_historyError) _historyRetry(),
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _msgs.isEmpty
-                  ? _historyError
-                        ? const SizedBox.shrink()
-                        : _emptyChat(theme)
-                  : ListView.builder(
-                      controller: _scrollCtrl,
-                      // Anchor the latest message to the composer, including
-                      // while the keyboard or a multiline input resizes it.
-                      reverse: true,
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                      itemCount: _msgs.length + (_loadingMore ? 1 : 0),
-                      itemBuilder: (_, i) {
-                        if (i == _msgs.length) {
-                          return const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 16),
-                            child: Center(
-                              child: SizedBox(
-                                width: 24,
-                                height: 24,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
+        child: LayoutBuilder(
+          builder: (context, constraints) => Column(
+            children: [
+              if (_historyError) _historyRetry(),
+              Expanded(
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _msgs.isEmpty
+                    ? _historyError
+                          ? const SizedBox.shrink()
+                          : _emptyChat(theme)
+                    : Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ListView.builder(
+                            controller: _scrollCtrl,
+                            // Anchor the latest message to the composer, including
+                            // while the keyboard or a multiline input resizes it.
+                            reverse: true,
+                            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                            itemCount: _msgs.length + (_loadingMore ? 1 : 0),
+                            findChildIndexCallback: (key) {
+                              if (key is! ValueKey<String>) return null;
+                              final index = _msgs.indexWhere(
+                                (m) => m.msgId == key.value,
+                              );
+                              return index < 0
+                                  ? null
+                                  : _msgs.length - 1 - index;
+                            },
+                            itemBuilder: (_, i) {
+                              if (i == _msgs.length) {
+                                return const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 16),
+                                  child: Center(
+                                    child: SizedBox(
+                                      width: 24,
+                                      height: 24,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }
+                              final idx = _msgs.length - 1 - i;
+                              final m = _msgs[idx];
+                              final own = widget.service.isOwnMessage(m);
+                              final startsDay =
+                                  idx == 0 ||
+                                  !DateUtils.isSameDay(
+                                    _msgs[idx - 1].timestamp.toLocal(),
+                                    m.timestamp.toLocal(),
+                                  );
+                              return Column(
+                                key: m.msgId.isEmpty
+                                    ? ObjectKey(m)
+                                    : ValueKey(m.msgId),
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  if (startsDay)
+                                    ChatDateSeparator(timestamp: m.timestamp),
+                                  _interactiveMessage(
+                                    m,
+                                    own,
+                                    theme,
+                                    colorScheme,
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                          if (_arrivals.isNotEmpty)
+                            Positioned(
+                              bottom: 8,
+                              right: 12,
+                              left: 12,
+                              child: Center(
+                                child: FilledButton.tonalIcon(
+                                  key: const ValueKey('jump-to-new'),
+                                  onPressed: _scrollToBottom,
+                                  icon: const Icon(
+                                    Icons.arrow_downward,
+                                    size: 18,
+                                  ),
+                                  label: Text(
+                                    _t(
+                                      'New messages (${_arrivals.length})',
+                                      'Новые сообщения (${_arrivals.length})',
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
-                          );
-                        }
-                        final idx = _msgs.length - 1 - i;
-                        final m = _msgs[idx];
-                        final own = widget.service.isOwnMessage(m);
-                        final startsDay =
-                            idx == 0 ||
-                            !DateUtils.isSameDay(
-                              _msgs[idx - 1].timestamp.toLocal(),
-                              m.timestamp.toLocal(),
-                            );
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (startsDay)
-                              ChatDateSeparator(timestamp: m.timestamp),
-                            _interactiveMessage(m, own, theme, colorScheme),
-                          ],
-                        );
-                      },
-                    ),
-            ),
-            if (_sending case final batch?)
-              AttachmentProgress(
-                batch: batch,
-                text: _t,
-                onStop: () => setState(() => batch.stopping = true),
+                        ],
+                      ),
               ),
-            if (_attachedFiles.isNotEmpty) _attachedFilesBar(colorScheme),
-            _inputBar(colorScheme),
-          ],
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: constraints.maxHeight * 0.84,
+                ),
+                child: SingleChildScrollView(
+                  reverse: true,
+                  primary: false,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_sending case final batch?)
+                        AttachmentProgress(
+                          batch: batch,
+                          text: _t,
+                          onStop: () => setState(() => batch.stopping = true),
+                        ),
+                      if (_attachedFiles.isNotEmpty)
+                        _attachedFilesBar(colorScheme),
+                      _inputBar(colorScheme),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -2950,21 +3328,27 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
 
   Widget _emptyChat(ThemeData theme) {
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.chat_bubble_outline, size: 64, color: Colors.grey[400]),
-          const SizedBox(height: 12),
-          Text(
-            'No messages yet',
-            style: TextStyle(color: Colors.grey[500], fontSize: 16),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Send a message to start the conversation',
-            style: TextStyle(color: Colors.grey[400], fontSize: 13),
-          ),
-        ],
+      child: SingleChildScrollView(
+        primary: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.chat_bubble_outline, size: 64, color: Colors.grey[400]),
+            const SizedBox(height: 12),
+            Text(
+              _t('No messages yet', 'Сообщений пока нет'),
+              style: TextStyle(color: Colors.grey[500], fontSize: 16),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              _t(
+                'Send a message to start the conversation',
+                'Отправьте первое сообщение',
+              ),
+              style: TextStyle(color: Colors.grey[400], fontSize: 13),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2995,7 +3379,9 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     ColorScheme colorScheme,
   ) {
     final delivery = own ? _deliveryLabel(m) : null;
-    final formatted = FormattedMessageText.parse(m.text);
+    final formatted = FormattedMessageText.parse(
+      m.isGroupInvitation ? '' : m.text,
+    );
     final borderRadius = BorderRadius.only(
       topLeft: const Radius.circular(18),
       topRight: const Radius.circular(18),
@@ -3115,7 +3501,10 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
                               const SizedBox(width: 4),
                               Flexible(
                                 child: Text(
-                                  'Forwarded from ${_peerNameForDisplay(author)}',
+                                  _t(
+                                    'Forwarded from ${_peerNameForDisplay(author)}',
+                                    'Переслано от ${_peerNameForDisplay(author)}',
+                                  ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -3177,12 +3566,21 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
                           }
                           return _buildFileRow(f, own, colorScheme);
                         }),
-                      if (formatted.body.isNotEmpty)
+                      if (m.isGroupInvitation)
+                        GroupInvitationCard(
+                          key: ValueKey(m.msgId),
+                          service: widget.service,
+                          message: m,
+                          onResolved: (result) =>
+                              _appendMessage(result, edited: true),
+                        )
+                      else if (formatted.body.isNotEmpty)
                         Padding(
                           padding: EdgeInsets.only(
                             top: m.files.isNotEmpty ? 4 : 0,
                           ),
                           child: MessageMarkdownText(
+                            translate: _t,
                             key: ValueKey(m.text),
                             text: formatted.body,
                             onOpenLink: _openMessageLink,
@@ -3198,7 +3596,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
                         ),
                       const SizedBox(height: 4),
                       Text(
-                        '${m.editedAt != null ? 'edited · ' : ''}${_formatTime(m.timestamp)}',
+                        '${m.editedAt != null ? _t('edited · ', 'изменено · ') : ''}${_formatTime(m.timestamp)}',
                         style: TextStyle(
                           fontSize: 10,
                           color: own
@@ -3219,22 +3617,32 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
               child: SizedBox(
                 width: MediaQuery.sizeOf(context).width * 0.72,
                 child: InlineKeyboard(
+                  key: ValueKey((m.msgId, m.revision, m.revisionId)),
+                  sentLabel: _t('Command queued', 'Команда отправлена'),
                   markup: markup,
                   enabled: !own && !m.sendFailed && m.msgId.isNotEmpty,
                   onPressed: (row, column) {
-                    if (!widget.service.sendCallback(
-                      m.msgId,
-                      row,
-                      column,
-                      expectedRevision: m.revision,
-                      expectedRevisionId: m.revisionId,
-                    )) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Не удалось отправить нажатие кнопки'),
+                    var sent = false;
+                    try {
+                      sent = widget.service.sendCallback(
+                        m.msgId,
+                        row,
+                        column,
+                        expectedRevision: m.revision,
+                        expectedRevisionId: m.revisionId,
+                      );
+                    } catch (_) {
+                      sent = false;
+                    }
+                    if (!sent) {
+                      _notice(
+                        _t(
+                          'Could not send command. Try again.',
+                          'Не удалось отправить команду. Повторите попытку.',
                         ),
                       );
                     }
+                    return sent;
                   },
                 ),
               ),
@@ -3284,6 +3692,11 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
     Widget child = _messageBubble(message, own, theme, colorScheme);
     if (message.isGroupInvitation) return child;
     final platform = theme.platform;
+    Widget accessible(Widget bubble) => MessageActionsFocus(
+      label: _t('Message actions', 'Действия с сообщением'),
+      onOpen: (offset) => _showMessageMenu(message, offset),
+      child: bubble,
+    );
 
     if (message.sendFailed && own) {
       final failed = GestureDetector(
@@ -3295,11 +3708,11 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
             _showMessageMenu(message, details.globalPosition),
         child: IgnorePointer(child: child),
       );
-      if (!message.deliveryUnconfirmed) return failed;
+      if (!message.deliveryUnconfirmed) return accessible(failed);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          failed,
+          accessible(failed),
           TextButton.icon(
             onPressed: _sending != null ? null : () => _retryMessage(message),
             icon: const Icon(Icons.refresh),
@@ -3345,7 +3758,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
       );
     }
 
-    return child;
+    return accessible(child);
   }
 
   Widget _attachedFilesBar(ColorScheme colorScheme) {
@@ -3469,7 +3882,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
                   ),
                   IconButton(
                     icon: const Icon(Icons.close, size: 18),
-                    tooltip: 'Cancel reply',
+                    tooltip: _t('Cancel reply', 'Отменить ответ'),
                     visualDensity: VisualDensity.compact,
                     onPressed: () => _draft.reply = null,
                   ),
@@ -3481,12 +3894,12 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
             children: [
               IconButton(
                 icon: const Icon(Icons.attach_file),
-                tooltip: 'Attach file',
+                tooltip: _t('Attach file', 'Прикрепить файл'),
                 onPressed: _picking || _sending != null ? null : _pickFile,
               ),
               IconButton(
                 icon: const Icon(Icons.emoji_emotions_outlined),
-                tooltip: 'Stickers',
+                tooltip: _t('Stickers', 'Стикеры'),
                 onPressed: _showStickers,
               ),
               const SizedBox(width: 4),
@@ -3507,6 +3920,7 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
                           focusNode: _msgFocus,
                           contextMenuBuilder: (context, editableTextState) =>
                               MessageFormattingContextMenu(
+                                translate: _t,
                                 editableTextState: editableTextState,
                               ),
                           maxLines: 5,
@@ -3516,7 +3930,10 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
                               ? TextInputAction.send
                               : TextInputAction.newline,
                           decoration: InputDecoration(
-                            hintText: 'Type a message...',
+                            hintText: _t(
+                              'Type a message...',
+                              'Введите сообщение…',
+                            ),
                             border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(24),
                               borderSide: BorderSide.none,
@@ -3539,16 +3956,19 @@ class _ChatScreenState extends State<_ChatView> with WidgetsBindingObserver {
               ),
               const SizedBox(width: 4),
               TextFieldTapRegion(
-                child: FilledButton(
-                  onPressed: _blocked ? null : _send,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(46, 46),
-                    padding: const EdgeInsets.all(0),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(24),
+                child: Tooltip(
+                  message: _t('Send message', 'Отправить сообщение'),
+                  child: FilledButton(
+                    onPressed: _blocked ? null : _send,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(46, 46),
+                      padding: const EdgeInsets.all(0),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(24),
+                      ),
                     ),
+                    child: const Icon(Icons.send, size: 20),
                   ),
-                  child: const Icon(Icons.send, size: 20),
                 ),
               ),
             ],
@@ -3591,6 +4011,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   late TextEditingController _uCtrl;
+  String? _loginError;
+  bool _transferDialogOpen = false;
   late String _messageChunkTtl;
   bool _saving = false;
   _SettingsSection? _section;
@@ -3613,21 +4035,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _loadProfile() {
     _failedSave = null;
+    _loginError = null;
     final c = widget.service.config;
     _uCtrl = TextEditingController(text: c.username);
     _messageChunkTtl = c.chunkTtl;
   }
 
-  bool _restoreAccount(String signature) {
-    final previous = widget.service.account.value;
-    final ok = widget.service.applyReloginSignature(signature.trim());
-    if (ok) widget.service.refreshAccount();
-    if (mounted && (ok || previous != widget.service.account.value)) {
-      final old = _uCtrl;
-      setState(_loadProfile);
-      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+  Future<void> _restoreAccount({bool scan = false}) async {
+    if (_saving || _transferDialogOpen) return;
+    _transferDialogOpen = true;
+    AccountTransferResult? result;
+    try {
+      String? key;
+      if (scan) {
+        key = await _scanAccountKey(context, widget.service);
+        if (!mounted || key == null) return;
+      }
+      result = await showAccountTransfer(
+        context,
+        widget.service,
+        scannedKey: key,
+      );
+    } finally {
+      _transferDialogOpen = false;
     }
-    return ok;
+    if (!mounted || result == null || result == AccountTransferResult.failed) {
+      return;
+    }
+    widget.service.refreshAccount();
+    final old = _uCtrl;
+    setState(_loadProfile);
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result == AccountTransferResult.restored
+              ? _t('Account restored', 'Аккаунт восстановлен')
+              : widget.service.appearanceSettings.accountReconnect,
+        ),
+      ),
+    );
   }
 
   void _showUpdates(UpdateCheck? check) {
@@ -3647,15 +4094,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _generateReloginKey() {
     final sig = widget.service.generateReloginSignature();
     if (sig == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Failed to generate key')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _t('Failed to generate key', 'Не удалось создать ключ'),
+          ),
+        ),
+      );
       return;
     }
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Relogin key'),
+        title: Text(_t('Relogin key', 'Ключ для входа')),
         content: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 360),
           child: SingleChildScrollView(
@@ -3673,14 +4124,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                const Text(
-                  'Scan this code on the device that should use this identity.',
+                Text(
+                  _t(
+                    'Scan this code or enter the key on your other device. Keep the key private.',
+                    'Отсканируйте код или введите ключ на другом устройстве. Никому не передавайте ключ.',
+                  ),
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 12),
                 ExpansionTile(
                   tilePadding: EdgeInsets.zero,
-                  title: const Text('Show text key'),
+                  title: Text(_t('Show text key', 'Показать текстовый ключ')),
                   children: [
                     SelectableText(
                       sig,
@@ -3698,7 +4152,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         actions: [
           FilledButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('OK'),
+            child: Text(_t('Close', 'Закрыть')),
           ),
         ],
       ),
@@ -3729,66 +4183,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  bool get _canScanQr => Platform.isAndroid;
-
-  Future<void> _scanReloginKey() async {
-    if (!_canScanQr) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('QR scanning is not supported on this platform'),
-        ),
-      );
-      return;
-    }
-
-    final signature = await Navigator.of(context).push<String>(
-      MaterialPageRoute(builder: (_) => const _ReloginQrScannerScreen()),
-    );
-    if (!mounted || signature == null || signature.trim().isEmpty) return;
-
-    final ok = _restoreAccount(signature);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(ok ? 'Key applied' : 'Failed to apply key')),
-    );
-  }
-
-  void _applyReloginKey() {
-    final ctrl = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Apply relogin key'),
-        content: TextField(
-          controller: ctrl,
-          maxLines: 3,
-          decoration: const InputDecoration(
-            hintText: 'Paste relogin key here...',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final ok = _restoreAccount(ctrl.text);
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(ok ? 'Key applied' : 'Failed to apply key'),
-                ),
-              );
-            },
-            child: const Text('Apply'),
-          ),
-        ],
-      ),
-    );
-  }
-
   Future<void> _editRnsNetwork() async {
     final store = await RnsSettingsStore.open();
     RnsSettings? initial;
@@ -3798,17 +4192,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
       // A damaged settings file should not prevent editing the connection.
     }
     if (!mounted) return;
-    final progress = ValueNotifier<String>('Connecting to Reticulum…');
+    final progress = ValueNotifier<String>(
+      _t('Connecting to Reticulum…', 'Подключение к Reticulum…'),
+    );
     RnsConnector? connector;
     try {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (routeContext) => RnsSetupScreen(
+            text: _t,
             initial: initial,
             progress: progress,
             onCancel: () {
-              progress.value =
-                  'Cancelling search and restoring the previous connection…';
+              progress.value = _t(
+                'Cancelling search and restoring the previous connection…',
+                'Отменяем поиск и восстанавливаем предыдущее подключение…',
+              );
               connector?.cancel();
             },
             onConnect: (settings) async {
@@ -3833,6 +4232,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _save() async {
     if (_saving) return;
     final section = _section;
+    if (section == _SettingsSection.profile) {
+      final error = widget.service.appearanceSettings.accountLoginError(
+        _uCtrl.text,
+      );
+      if (error != null) {
+        setState(() {
+          _loginError = error;
+          _failedSave = null;
+        });
+        return;
+      }
+    }
     setState(() => _saving = true);
     bool ok;
     try {
@@ -4061,15 +4472,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 24),
             ],
             if (section == _SettingsSection.profile) ...[
-              _sectionHeader('Account', Icons.person, colorScheme),
+              _sectionHeader(
+                _t('Account', 'Аккаунт'),
+                Icons.person,
+                colorScheme,
+              ),
               const SizedBox(height: 8),
               TextField(
                 key: ObjectKey(_uCtrl),
                 controller: _uCtrl,
                 enabled: !_saving,
-                decoration: const InputDecoration(
-                  labelText: 'Username',
-                  border: OutlineInputBorder(),
+                onChanged: (_) {
+                  if (_loginError != null) setState(() => _loginError = null);
+                },
+                decoration: InputDecoration(
+                  labelText: _t('Username', 'Логин'),
+                  errorText: _loginError,
+                  errorMaxLines: 3,
+                  border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 24),
@@ -4084,36 +4504,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onTap: _sharePeer,
               ),
               const SizedBox(height: 24),
-              _sectionHeader('Relogin', Icons.key, colorScheme),
+              _sectionHeader(
+                _t('Relogin', 'Перенос аккаунта'),
+                Icons.key,
+                colorScheme,
+              ),
               const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: _generateReloginKey,
+                      onPressed: _saving ? null : _generateReloginKey,
                       icon: const Icon(Icons.key, size: 18),
-                      label: const Text('Generate key'),
+                      label: Text(_t('Generate key', 'Создать ключ')),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: _saving ? null : _applyReloginKey,
+                      onPressed: _saving ? null : _restoreAccount,
                       icon: const Icon(Icons.vpn_key, size: 18),
-                      label: const Text('Apply key'),
+                      label: Text(_t('Apply key', 'Ввести ключ')),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: _saving ? null : _scanReloginKey,
-                  icon: const Icon(Icons.qr_code_scanner, size: 18),
-                  label: const Text('Scan relogin QR code'),
+              if (Platform.isAndroid) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _saving
+                        ? null
+                        : () => _restoreAccount(scan: true),
+                    icon: const Icon(Icons.qr_code_scanner, size: 18),
+                    label: Text(
+                      _t(
+                        'Scan relogin QR code',
+                        'Сканировать QR-код для входа',
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+              ],
               const SizedBox(height: 24),
               _saveButton(section),
             ],
@@ -4134,6 +4567,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
             if (section == _SettingsSection.updates)
               AppUpdatesSection(
+                text: _t,
                 controller: _updates ??= AppUpdatesController(
                   service: widget.updateService,
                 ),
@@ -4141,22 +4575,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 checkOnOpen: widget.openUpdates,
               ),
             if (section == _SettingsSection.notifications) ...[
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.notifications_outlined),
-                title: Text(
-                  _t('Notification settings', 'Настройки уведомлений'),
-                ),
-                subtitle: Text(
-                  _t(
-                    'Manage alerts and sounds in system settings',
-                    'Управление уведомлениями и звуками в настройках системы',
-                  ),
-                ),
-                trailing: const Icon(Icons.open_in_new),
-                onTap: Platform.isMacOS || Platform.isAndroid
-                    ? PlatformService.openNotificationSettings
-                    : null,
+              NotificationSettingsPanel(
+                preferences: widget.service.notificationPreferences,
+                text: _t,
               ),
             ],
             if (section == _SettingsSection.storage) ...[
@@ -4266,8 +4687,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 }
 
+Future<String?> _scanAccountKey(
+  BuildContext context,
+  MessengerService service,
+) => Navigator.of(context).push<String>(
+  MaterialPageRoute(
+    builder: (_) => _ReloginQrScannerScreen(service.appearanceSettings.text),
+  ),
+);
+
 class _ReloginQrScannerScreen extends StatefulWidget {
-  const _ReloginQrScannerScreen();
+  const _ReloginQrScannerScreen(this.text);
+  final String Function(String, String) text;
 
   @override
   State<_ReloginQrScannerScreen> createState() =>
@@ -4293,8 +4724,14 @@ class _ReloginQrScannerScreenState extends State<_ReloginQrScannerScreen> {
     if (value == null) return;
 
     _resultReturned = true;
-    await _controller.stop();
-    if (mounted) Navigator.of(context).pop(value);
+    try {
+      await _controller.stop();
+    } on MobileScannerException {
+      // Disposing the route also releases the camera.
+    }
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop(value);
+    }
   }
 
   @override
@@ -4306,13 +4743,32 @@ class _ReloginQrScannerScreenState extends State<_ReloginQrScannerScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Scan relogin QR code')),
+      appBar: AppBar(
+        title: Text(
+          widget.text('Scan relogin QR code', 'Сканировать QR-код для входа'),
+        ),
+      ),
       body: SafeArea(
         top: false,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            MobileScanner(controller: _controller, onDetect: _onDetect),
+            MobileScanner(
+              controller: _controller,
+              onDetect: _onDetect,
+              errorBuilder: (_, _) => Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(
+                    widget.text(
+                      'Could not open the camera. Check permissions or enter the key manually.',
+                      'Не удалось открыть камеру. Проверьте разрешения или введите ключ вручную.',
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
+            ),
             IgnorePointer(
               child: Center(
                 child: Container(
@@ -4325,14 +4781,17 @@ class _ReloginQrScannerScreenState extends State<_ReloginQrScannerScreen> {
                 ),
               ),
             ),
-            const Positioned(
+            Positioned(
               left: 24,
               right: 24,
               bottom: 32,
               child: Text(
-                'Point the camera at a Huginn relogin QR code',
+                widget.text(
+                  'Point the camera at a Huginn relogin QR code',
+                  'Наведите камеру на QR-код для входа в Huginn',
+                ),
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   color: Colors.white,
                   fontSize: 16,
                   shadows: [Shadow(blurRadius: 4, color: Colors.black)],
@@ -4355,7 +4814,15 @@ class _MessageEditDialog extends StatefulWidget {
 }
 
 class _MessageEditDialogState extends State<_MessageEditDialog> {
-  late final _controller = TextEditingController(text: widget.message.text);
+  String _t(String en, String ru) =>
+      widget.service.appearanceSettings.text(en, ru);
+  late final _parsed = FormattedMessageText.parse(widget.message.text);
+  // Preserve the original wire prefix byte for byte, including legacy quotes.
+  late final _prefix = widget.message.text.substring(
+    0,
+    widget.message.text.length - _parsed.body.length,
+  );
+  late final _controller = TextEditingController(text: _parsed.body);
   String? _error;
   @override
   void dispose() {
@@ -4365,35 +4832,55 @@ class _MessageEditDialogState extends State<_MessageEditDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Редактировать сообщение'),
+    title: Text(_t('Edit message', 'Редактировать сообщение')),
+    scrollable: true,
     content: SizedBox(
       width: 480,
-      child: TextField(
-        controller: _controller,
-        autofocus: true,
-        minLines: 3,
-        maxLines: 10,
-        decoration: InputDecoration(
-          labelText: 'Текст сообщения',
-          errorText: _error,
-          errorMaxLines: 3,
-        ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_parsed.reply case final reply?) ...[
+            Text(reply.author, style: Theme.of(context).textTheme.labelLarge),
+            Text(reply.preview, maxLines: 3, overflow: TextOverflow.ellipsis),
+            const Divider(),
+          ],
+          if (_parsed.forwardedFrom case final author?) ...[
+            Text(_t('Forwarded from $author', 'Переслано от $author')),
+            const Divider(),
+          ],
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            minLines: 3,
+            maxLines: 10,
+            decoration: InputDecoration(
+              labelText: _t('Message text', 'Текст сообщения'),
+              errorText: _error,
+              errorMaxLines: 3,
+            ),
+          ),
+        ],
       ),
     ),
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('Отмена'),
+        child: Text(_t('Cancel', 'Отмена')),
       ),
       FilledButton(
         onPressed: () {
-          if (_controller.text == widget.message.text) {
+          if (_controller.text == _parsed.body) {
             Navigator.pop(context);
+            return;
+          }
+          if (_controller.text.trim().isEmpty && widget.message.files.isEmpty) {
+            setState(() => _error = _t('Enter a message', 'Введите сообщение'));
             return;
           }
           final updated = widget.service.editMessage(
             widget.message,
-            _controller.text,
+            '$_prefix${_controller.text}',
           );
           if (updated != null) {
             Navigator.pop(context, updated);
@@ -4401,11 +4888,11 @@ class _MessageEditDialogState extends State<_MessageEditDialog> {
             setState(
               () => _error =
                   widget.service.lastSendError ??
-                  'Не удалось изменить сообщение',
+                  _t('Could not edit message', 'Не удалось изменить сообщение'),
             );
           }
         },
-        child: const Text('Сохранить'),
+        child: Text(_t('Save', 'Сохранить')),
       ),
     ],
   );

@@ -15,7 +15,24 @@ enum MessageDelivery {
       values.where((status) => status.code == value).firstOrNull;
 }
 
+class GroupInvitation {
+  final String uid, name, status;
+  const GroupInvitation({
+    required this.uid,
+    required this.name,
+    required this.status,
+  });
+  factory GroupInvitation.fromJson(Map<String, dynamic> json) =>
+      GroupInvitation(
+        uid: json['uid'] as String? ?? '',
+        name: json['name'] as String? ?? '',
+        status: json['status'] as String? ?? 'invalid',
+      );
+  Map<String, String> toJson() => {'uid': uid, 'name': name, 'status': status};
+}
+
 class ChatMessage {
+  final GroupInvitation? groupInvitation;
   final int revision;
   final String revisionId;
   final DateTime? editedAt;
@@ -32,6 +49,13 @@ class ChatMessage {
   }
 
   bool shouldReplace(ChatMessage other) {
+    // A delayed history page must not reopen an invitation already answered.
+    if (groupInvitation?.status != other.groupInvitation?.status) {
+      return groupInvitation != null &&
+          (other.groupInvitation == null ||
+              other.groupInvitation!.status == 'pending' ||
+              other.groupInvitation!.status == 'legacy');
+    }
     if (revision != other.revision || revisionId != other.revisionId) {
       return isNewerThan(other);
     }
@@ -69,10 +93,35 @@ class ChatMessage {
 
   // The core exposes invitations as either the payload or its display text.
   bool get isGroupInvitation =>
+      groupInvitation != null ||
       text.startsWith('__group_invite__:') ||
       text.startsWith('You were invited to group chat: ');
 
+  String invitationLabel(String Function(String, String) t) {
+    const prefix = 'You were invited to group chat: ';
+    if (groupInvitation == null && text.startsWith(prefix)) {
+      final group = text.substring(prefix.length);
+      return t('Group invitation · $group', 'Приглашение в группу · $group');
+    }
+    final name = groupInvitation?.name ?? '';
+    return switch (groupInvitation?.status) {
+      'legacy' => t('Group invitation', 'Приглашение в группу'),
+      'pending' => t('Invitation to $name', 'Приглашение в группу «$name»'),
+      'accepted' => t('Joined $name', 'Вы вступили в группу «$name»'),
+      'declined' => t(
+        'Invitation to $name declined',
+        'Приглашение в группу «$name» отклонено',
+      ),
+      'sent' => t('Invitation sent · $name', 'Приглашение отправлено · $name'),
+      _ => t(
+        'Invalid invitation. Ask for a new one.',
+        'Приглашение недействительно. Запросите новое.',
+      ),
+    };
+  }
+
   ChatMessage({
+    this.groupInvitation,
     this.revision = 0,
     this.revisionId = '',
     this.editedAt,
@@ -99,14 +148,27 @@ class ChatMessage {
         filesList.add(FileMeta.fromJson(f as Map<String, dynamic>));
       }
     }
+    final text = json['text'] as String? ?? '';
+    // An older preview can still contain the wire payload. Treat it as
+    // display-only until a fresh history row supplies the native decision.
+    final legacy =
+        text.startsWith('__group_invite__:') &&
+        json['group_invitation'] == null;
     return ChatMessage(
+      groupInvitation: legacy
+          ? const GroupInvitation(uid: '', name: '', status: 'legacy')
+          : json['group_invitation'] is Map<String, dynamic>
+          ? GroupInvitation.fromJson(
+              json['group_invitation'] as Map<String, dynamic>,
+            )
+          : null,
       revision: json['revision'] as int? ?? 0,
       revisionId: json['revision_id'] as String? ?? '',
       editedAt: DateTime.tryParse(json['edited_at'] as String? ?? ''),
       authorKey: json['author_key'] as String? ?? '',
       from: json['from'] as String? ?? '',
       chatId: json['chat_id'] as String? ?? '',
-      text: json['text'] as String? ?? '',
+      text: legacy ? '' : text,
       timestamp: json['timestamp'] != null
           ? DateTime.tryParse(json['timestamp'] as String) ?? DateTime.now()
           : DateTime.now(),
@@ -130,6 +192,7 @@ class ChatMessage {
   }
 
   Map<String, dynamic> toJson() => {
+    if (groupInvitation != null) 'group_invitation': groupInvitation!.toJson(),
     'revision': revision,
     if (revisionId.isNotEmpty) 'revision_id': revisionId,
     if (editedAt != null) 'edited_at': editedAt!.toIso8601String(),
@@ -150,7 +213,21 @@ class ChatMessage {
     if (files.isNotEmpty) 'files': files.map((file) => file.toJson()).toList(),
   };
 
+  String localizedPreview(String Function(String, String) t) {
+    if (isGroupInvitation) return invitationLabel(t);
+    final textPreview = FormattedMessageText.makePreview(
+      text,
+      spoilerLabel: t('[Spoiler]', '[Спойлер]'),
+    );
+    if (textPreview.isNotEmpty || files.isEmpty) return textPreview;
+    final filename = files.first.filename;
+    return filename.isEmpty
+        ? t('[File]', '[Файл]')
+        : t('[File: $filename]', '[Файл: $filename]');
+  }
+
   String get preview {
+    if (isGroupInvitation) return invitationLabel((en, ru) => en);
     final body = FormattedMessageText.parse(text).body.trim();
     final textPreview = FormattedMessageText.makePreview(body);
     if (textPreview.isNotEmpty) return textPreview;
@@ -225,11 +302,11 @@ class FormattedMessageText {
     return '$_forwardPrefix${_singleLine(author)}\n\n$body';
   }
 
-  static String makePreview(String text) {
+  static String makePreview(String text, {String spoilerLabel = '[Спойлер]'}) {
     final parsed = FormattedMessageText.parse(text);
     final visible = MessageMarkdown.parse(
       parsed.body,
-    ).plainText(hideSpoilers: true);
+    ).plainText(hideSpoilers: true, spoilerLabel: spoilerLabel);
     final firstLine = visible.split(RegExp(r'\r?\n')).first.trim();
     final normalized = firstLine.replaceAll(RegExp(r'\s+'), ' ');
     final runes = normalized.runes.toList();

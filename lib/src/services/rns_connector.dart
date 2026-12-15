@@ -13,12 +13,16 @@ import 'rns_settings_store.dart';
 class RnsConnector {
   RnsConnector({
     required this.store,
+    this.text,
     required this.directory,
     required this.activate,
     required this.stop,
     this.runExclusive,
     RnsSearchCancellation? cancellation,
   }) : cancellation = cancellation ?? RnsSearchCancellation();
+  final String Function(String, String)? text;
+  String _t(String en, String ru) => text?.call(en, ru) ?? en;
+
   final RnsSettingsStore store;
   final RnsNodeDirectory directory;
   final Future<bool> Function(RnsSettings settings, bool verify) activate;
@@ -49,7 +53,13 @@ class RnsConnector {
     final control = RnsSearchCancellation();
     return RnsConnector(
       store: store,
-      directory: directory ?? RnsNodeDirectory(cacheDirectory: store.directory),
+      text: service.appearanceSettings.text,
+      directory:
+          directory ??
+          RnsNodeDirectory(
+            cacheDirectory: store.directory,
+            text: service.appearanceSettings.text,
+          ),
       cancellation: control,
       stop: service.stopCore,
       runExclusive: service.runConnectionChange,
@@ -136,7 +146,7 @@ class RnsConnector {
     required void Function(String) onStatus,
   }) async {
     cancellation.check();
-    final error = settings.validationError;
+    final error = settings.localizedValidationError(_t);
     if (error != null) throw FormatException(error);
     RnsSettings? previous;
     try {
@@ -148,7 +158,12 @@ class RnsConnector {
       if (!settings.usesPublic) {
         changed = true;
         if (!await _try(settings, verify: false)) {
-          throw StateError('Could not start the RNS connection');
+          throw StateError(
+            _t(
+              'Could not start the RNS connection',
+              'Не удалось установить соединение RNS',
+            ),
+          );
         }
         await store.saveConnection(settings);
         return settings;
@@ -181,14 +196,20 @@ class RnsConnector {
           latencyMs: result.latency.inMilliseconds,
         );
         onStatus(
-          '2/2 · Verifying Muninn: $attempt/${ranked.nodes.length} · ${result.node.name} · TCP ${candidate.nodeLatencyMs} ms',
+          _t(
+            '2/2 · Verifying Muninn: $attempt/${ranked.nodes.length} · ${result.node.name} · TCP ${candidate.nodeLatencyMs} ms',
+            '2/2 · Проверяем Muninn · $attempt/${ranked.nodes.length} · ${result.node.name} · TCP ${candidate.nodeLatencyMs} мс',
+          ),
         );
         changed = true;
         try {
           if (await _try(candidate, verify: true)) {
             await store.saveConnection(candidate);
             onStatus(
-              'Connected via ${candidate.nodeName} · TCP ${candidate.nodeLatencyMs} ms',
+              _t(
+                'Connected via ${candidate.nodeName} · TCP ${candidate.nodeLatencyMs} ms',
+                'Подключено через ${candidate.nodeName} · TCP ${candidate.nodeLatencyMs} мс',
+              ),
             );
             return candidate;
           }
@@ -200,21 +221,40 @@ class RnsConnector {
       cancellation.check();
       throw StateError(
         ranked.nodes.isEmpty
-            ? 'Checked all ${ranked.total} suitable nodes: no reachable public TCP nodes. Check Internet access or use TCP manually.'
-            : 'Checked all ${ranked.total} suitable nodes. No tested RNS route reached this Muninn. Check that Muninn is connected to the same wider network.',
+            ? _t(
+                'Checked all ${ranked.total} suitable nodes: no reachable public TCP nodes. Check Internet access or use TCP manually.',
+                'Проверено узлов ${ranked.total}. Нет доступных публичных узлов TCP. Проверьте интернет или настройте TCP вручную.',
+              )
+            : _t(
+                'Checked all ${ranked.total} suitable nodes. No tested RNS route reached this Muninn. Check that Muninn is connected to the same wider network.',
+                'Проверено узлов ${ranked.total}. Маршрут до Muninn не найден. Проверьте подключение сервера к сети RNS.',
+              ),
       );
     } catch (error) {
       if (changed) {
         await stop();
         if (previous != null) {
-          onStatus('Restoring the previous RNS connection…');
+          onStatus(
+            _t(
+              'Restoring the previous RNS connection…',
+              'Восстанавливаем предыдущее подключение RNS…',
+            ),
+          );
           try {
             if (!await _try(previous, verify: false, restoring: true)) {
-              throw StateError('Could not restart the previous connection');
+              throw StateError(
+                _t(
+                  'Could not restart the previous connection',
+                  'Не удалось восстановить предыдущее подключение',
+                ),
+              );
             }
           } catch (_) {
             throw StateError(
-              '$error Previous settings are saved, but their connection could not restart.',
+              _t(
+                '$error Previous settings are saved, but their connection could not restart.',
+                'Предыдущие настройки сохранены, но восстановить подключение не удалось.',
+              ),
             );
           }
         } else {

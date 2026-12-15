@@ -66,7 +66,7 @@ void main() {
         name: 'update.apk',
         url: Uri.parse('https://github.com/update'),
         size: 1048576,
-        digest: null,
+        digest: 'sha256:${"a" * 64}',
       ),
     ),
   );
@@ -231,6 +231,58 @@ void main() {
       );
       expect(
         tester.widget<OutlinedButton>(find.byType(OutlinedButton)).onPressed,
+        isNotNull,
+      );
+    },
+  );
+
+  testWidgets(
+    'missing or malformed checksums disable installation on initial and manual checks',
+    (tester) async {
+      final asset = available.release!.asset!;
+      UpdateCheck withDigest(String? digest) => UpdateCheck(
+        currentVersion: available.currentVersion,
+        release: AppRelease(
+          version: available.release!.version,
+          asset: UpdateAsset(
+            name: asset.name,
+            size: asset.size,
+            url: asset.url,
+            digest: digest,
+          ),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AppUpdatesSection(
+              service: updates,
+              initialCheck: withDigest(null),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('no valid SHA-256 checksum'), findsOneWidget);
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull,
+      );
+      updates.result = withDigest('sha256:123');
+      await tester.tap(find.text('Check for updates'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('no valid SHA-256 checksum'), findsOneWidget);
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull,
+      );
+      expect(updates.installs, 0);
+      updates.result = available;
+      await tester.tap(find.text('Check for updates'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('SHA-256'), findsNothing);
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
         isNotNull,
       );
     },

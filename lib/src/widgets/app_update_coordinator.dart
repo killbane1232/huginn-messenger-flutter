@@ -87,13 +87,12 @@ class _AppUpdateCoordinatorState extends State<AppUpdateCoordinator>
     final check = widget.monitor.latestCheck;
     if (check != null && widget.monitor.completedChecks != _handledChecks) {
       _handledChecks = widget.monitor.completedChecks;
-      _pendingNotification = check.hasUpdate ? check : null;
-      _pendingPrompt =
-          check.hasUpdate &&
-              !_updatesOpen &&
-              check.release!.version != _dialogVersion
-          ? check
-          : null;
+      final notify =
+          widget.monitor.shouldNotify(check) &&
+          !_updatesOpen &&
+          check.release!.version != _dialogVersion;
+      _pendingNotification = notify ? check : null;
+      _pendingPrompt = notify ? check : null;
     }
     if (widget.notificationsReady && _pendingNotification != null) {
       final check = _pendingNotification!;
@@ -171,7 +170,15 @@ class _AppUpdateCoordinatorState extends State<AppUpdateCoordinator>
     if (!mounted) return;
     _dialog = null;
     _dialogVersion = null;
-    if (open == true) await _openUpdates();
+    if (open == true) {
+      await _openUpdates();
+    } else if (!_updatesOpen) {
+      final version = check.release!.version;
+      if (_pendingNotification?.release?.version == version) {
+        _pendingNotification = null;
+      }
+      unawaited(widget.monitor.remindLater(version));
+    }
     _schedulePresentation();
   }
 

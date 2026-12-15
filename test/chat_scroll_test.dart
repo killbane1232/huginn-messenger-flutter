@@ -146,13 +146,16 @@ void main() {
       expect(find.text('Retry'), findsOneWidget);
       service.updates.add(MessageEvent(_message(128)));
       await tester.pumpAndSettle();
-      expectLatestVisible(tester, 128);
+      expect(message(128).hitTestable(), findsNothing);
+      expect(find.byKey(const ValueKey('jump-to-new')), findsOneWidget);
       service.older = Completer<List<ChatMessage>>()
         ..complete([_message(63), _message(64)]);
       await tester.tap(find.text('Retry'));
       await tester.pumpAndSettle();
       expect(service.cursors, [null, 'opaque-token', 'opaque-token']);
       expect(find.text('Retry'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('jump-to-new')));
+      await tester.pumpAndSettle();
       expectLatestVisible(tester, 128);
       expect(
         tester.widget<ListView>(find.byType(ListView)).semanticChildCount,
@@ -286,12 +289,61 @@ void main() {
     await tester.drag(find.byType(ListView), const Offset(0, 400));
     await tester.pumpAndSettle();
     expect(message(64).hitTestable(), findsNothing);
+    final anchor = List.generate(
+      64,
+      message,
+    ).firstWhere((f) => f.hitTestable().evaluate().isNotEmpty);
+    final top = tester.getTopLeft(anchor);
+    service.markMessageUnread(_message(65));
+    service.updates.add(MessageEvent(_message(65)));
     service.updates.add(MessageEvent(_message(65)));
     await tester.pumpAndSettle();
+    expect(tester.getTopLeft(anchor), top);
+    expect(service.activeChat.chatId, isNull);
+    expect(service.hasUnreadMessages('alice'), isTrue);
+    expect(service.confirmed, isNot(contains('message-65')));
+    await tester.tap(find.text('New messages (1)'));
+    await tester.pumpAndSettle();
     expectLatestVisible(tester, 65);
+    expect(service.activeChat.chatId, 'alice');
+    expect(service.hasUnreadMessages('alice'), isFalse);
+    expect(service.confirmed.where((id) => id == 'message-65'), hasLength(1));
     expect(service.cursors, [null]);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'empty and multiline reply fit a small screen above the keyboard',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 568);
+      t.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(1.5)),
+            child: child!,
+          ),
+          home: ChatScreen(
+            service: service,
+            peerId: 'alice',
+            peerName: 'Team',
+            isGroup: true,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      service.chatDraft('alice').reply = _message(10);
+      await t.enterText(getInput(), 'one\ntwo\nthree\nfour\nfive');
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.byIcon(Icons.send).hitTestable(), findsOneWidget);
+    },
+  );
 
   testWidgets('loading older messages preserves the visible history position', (
     tester,

@@ -9,11 +9,13 @@ class AppUpdatesSection extends StatefulWidget {
     this.controller,
     this.initialCheck,
     this.checkOnOpen = false,
+    this.text,
   });
   final AppUpdateService? service;
   final AppUpdatesController? controller;
   final UpdateCheck? initialCheck;
   final bool checkOnOpen;
+  final String Function(String en, String ru)? text;
 
   @override
   State<AppUpdatesSection> createState() => _AppUpdatesSectionState();
@@ -33,6 +35,7 @@ class AppUpdatesController extends ChangeNotifier {
   final AppUpdateService _service;
   String? _version;
   UpdateAsset? _asset;
+  String? _missingChecksum;
   String _status = 'Check for updates from GitHub Releases.';
   bool _busy = false;
   bool _installing = false;
@@ -83,6 +86,7 @@ class AppUpdatesController extends ChangeNotifier {
       _busy = true;
       _error = false;
       _asset = null;
+      _missingChecksum = null;
       _status = 'Checking for updates…';
     });
     try {
@@ -99,10 +103,13 @@ class AppUpdatesController extends ChangeNotifier {
   void _applyCheck(UpdateCheck check) {
     _version = check.currentVersion;
     _asset = null;
+    _missingChecksum = null;
     if (check.release == null) {
       _status = 'No published stable releases yet.';
     } else if (!check.hasUpdate) {
       _status = 'You are using the latest version.';
+    } else if (check.release!.asset != null && !check.canInstall) {
+      _missingChecksum = check.release!.version;
     } else {
       _asset = check.release!.asset;
       _status = _asset == null
@@ -220,6 +227,8 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection> {
 
   Widget _buildContent(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final missing = state._missingChecksum;
+    final t = widget.text ?? (String en, String ru) => en;
     final canOpenInstallationSettings =
         state._asset != null &&
         state._service.canOpenInstallationSettings(state._asset!);
@@ -243,7 +252,12 @@ class _AppUpdatesSectionState extends State<AppUpdatesSection> {
         Text('Current version: ${state._version ?? 'unavailable'}'),
         const SizedBox(height: 4),
         Text(
-          state._status,
+          missing == null
+              ? state._status
+              : t(
+                  'Version $missing has no valid SHA-256 checksum. Check again later.',
+                  'Для версии $missing нет корректной контрольной суммы SHA-256. Проверьте обновления позже.',
+                ),
           style: TextStyle(color: state._error ? colors.error : null),
         ),
         if (!state._service.supportsInstallation) ...[

@@ -10,12 +10,16 @@ typedef RnsNodeProbeFunction = Future<RnsNodeProbe?> Function(RnsPublicNode);
 class RnsNodeDirectory {
   RnsNodeDirectory({
     required this.cacheDirectory,
+    this.text,
     this._probe,
     this._fetch,
     Random? random,
     DateTime Function()? now,
   }) : _random = random ?? Random(),
        _now = now ?? DateTime.now;
+
+  final String Function(String, String)? text;
+  String _t(String en, String ru) => text?.call(en, ru) ?? en;
 
   final Directory cacheDirectory;
   final RnsNodeProbeFunction? _probe;
@@ -63,7 +67,12 @@ class RnsNodeDirectory {
         return parse(jsonEncode({'data': cached!['data']}));
       } catch (_) {}
     }
-    status('Loading public Reticulum nodes…');
+    status(
+      _t(
+        'Loading public Reticulum nodes…',
+        'Загрузка публичных узлов Reticulum…',
+      ),
+    );
     final rows = <dynamic>[];
     var successful = 0;
     await Future.wait(
@@ -82,11 +91,19 @@ class RnsNodeDirectory {
     if (successful == 0) {
       // A stale list can become an unrelated host: do not use it indefinitely.
       if (age != null && !age.isNegative && age < const Duration(hours: 24)) {
-        status('Directory unavailable; checking recently cached nodes…');
+        status(
+          _t(
+            'Directory unavailable; checking recently cached nodes…',
+            'Каталог недоступен. Проверяем недавний список узлов…',
+          ),
+        );
         return parse(jsonEncode({'data': cached!['data']}));
       }
       throw StateError(
-        'Public node directory is unavailable. Try again later or choose TCP manually.',
+        _t(
+          'Public node directory is unavailable. Try again later or choose TCP manually.',
+          'Каталог публичных узлов недоступен. Повторите попытку позже или настройте TCP вручную.',
+        ),
       );
     }
     final body = jsonEncode({'data': rows});
@@ -126,7 +143,10 @@ class RnsNodeDirectory {
     control.check();
     final ranked = endpoints.values.toList()..sort(compareProbes);
     onStatus(
-      'TCP scan complete: ${ranked.length} reachable endpoints from $total nodes.',
+      _t(
+        'TCP scan complete: ${ranked.length} reachable endpoints from $total nodes.',
+        'Проверка TCP завершена. Доступно адресов ${ranked.length} из $total узлов.',
+      ),
     );
     return RnsNodeRanking(ranked, total);
   }
@@ -151,7 +171,12 @@ class RnsNodeDirectory {
     } catch (_) {
       if (additionalNodes.isEmpty) rethrow;
       control.check();
-      onStatus('Directory unavailable; measuring the saved public node…');
+      onStatus(
+        _t(
+          'Directory unavailable; measuring the saved public node…',
+          'Каталог недоступен. Проверяем сохранённый узел…',
+        ),
+      );
       listed = [];
     }
     control.check();
@@ -161,7 +186,12 @@ class RnsNodeDirectory {
     }
     final nodes = unique.values.toList();
     if (nodes.isEmpty) {
-      throw StateError('The directory contains no suitable public TCP nodes.');
+      throw StateError(
+        _t(
+          'The directory contains no suitable public TCP nodes.',
+          'В каталоге нет подходящих публичных узлов TCP.',
+        ),
+      );
     }
     nodes.shuffle(_random);
     var finished = 0;
@@ -190,7 +220,10 @@ class RnsNodeDirectory {
             } catch (_) {}
             finished++;
             onStatus(
-              '1/2 · Measuring TCP: $finished/${nodes.length} · $reachable reachable',
+              _t(
+                '1/2 · Measuring TCP: $finished/${nodes.length} · $reachable reachable',
+                '1/2 · Проверяем TCP · $finished/${nodes.length} · доступно $reachable',
+              ),
             );
           }
         }),

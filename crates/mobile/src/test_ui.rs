@@ -47,6 +47,42 @@ fn render(w: &MinimalSoftwareWindow, page: &str) {
     }
 }
 
+#[test]
+fn desktop_starts_in_landscape_and_still_adapts_to_a_narrow_window() -> Result<()> {
+    use i_slint_core::{item_tree::ItemTreeRc, layout::Orientation, window::WindowInner};
+
+    let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    backend::set_platform(Box::new(TestPlatform(w.clone())))?;
+    let ui = MainWindow::new()?;
+    let preferred = || {
+        let tree = WindowInner::from_pub(ui.window()).component();
+        let root = ItemTreeRc::borrow_pin(&tree);
+        let size = |axis| root.as_ref().layout_info(axis).preferred_bounded() as u32;
+        (size(Orientation::Horizontal), size(Orientation::Vertical))
+    };
+    let (width, height) = preferred();
+    assert_eq!((width, height), (1024, 680));
+    ui.show()?;
+    w.set_size(PhysicalSize::new(width, height));
+    ui.set_page("settings".into());
+    ui.set_settings_section(-1);
+    render(&w, "settings-desktop-default");
+    assert!(ui.get_wide_settings());
+    tap(&w, 155., 626.);
+    assert_eq!(ui.get_settings_section(), 8);
+    ui.set_settings_section(-1);
+    w.set_size(PhysicalSize::new(390, 812));
+    render(&w, "settings-desktop-resized");
+    assert!(!ui.get_wide_settings());
+    ui.set_android(true);
+    assert_eq!(preferred(), (414, 820));
+    ui.set_android(false);
+    ui.set_ios(true);
+    assert_eq!(preferred(), (414, 820));
+    ui.hide()?;
+    Ok(())
+}
+
 type Updates = mpsc::Receiver<(Option<Snapshot>, Option<String>)>;
 fn worker(dir: &std::path::Path) -> (App, Updates) {
     let ui = MainWindow::new().unwrap();
@@ -547,6 +583,8 @@ fn home_sections_swipe_context_menu_and_links() -> Result<()> {
         })
     };
     wait();
+    w.set_size(PhysicalSize::new(1024, 680));
+    render(&w, "inbox-desktop-default");
     w.set_size(PhysicalSize::new(390, 812));
     ui.set_android(true);
     let rows = ui.get_chats();

@@ -547,7 +547,9 @@ component SearchBox inherits Rectangle {
 
 export component MainWindow inherits Window {
     title: "Huginn";
-    preferred-width: 414px; preferred-height: 820px;
+    private property <bool> mobile: root.android || root.ios;
+    preferred-width: root.mobile ? 414px : 1024px;
+    preferred-height: root.mobile ? 820px : 680px;
     min-width: 300px; min-height: 260px;
     background: Colors.bg;
     default-font-size: 15px;
@@ -943,7 +945,8 @@ export component MainWindow inherits Window {
                 ConnectionIndicator {online: root.online; offline: root.offline; error: root.network-error;}
                 HorizontalLayout {
                     if root.section < 0 || root.wide-settings: settings-list := ListScrollView {
-                        width: root.wide-settings ? 310px : root.width - root.safe-area-insets.left - root.safe-area-insets.right;
+                        width: root.wide-settings ? (root.mobile ? 310px : 344px)
+                            : root.width - root.safe-area-insets.left - root.safe-area-insets.right;
                         VerticalLayout {
                             padding-left: 10px; padding-right: 10px; padding-top: 12px; padding-bottom: 12px; alignment: start;
                             for option[i] in root.sections: VerticalLayout {

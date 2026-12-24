@@ -38,6 +38,112 @@ component Icon inherits Text {
     horizontal-alignment: center;
     vertical-alignment: center;
 }
+// A release inside the same row can still be the end of a drag. Once the
+// finger leaves the tap radius, returning to the start must not re-arm it.
+component TapArea inherits TouchArea {
+    in property <string> item-key;
+    callback tapped;
+    callback context;
+    callback swipe(bool);
+    callback stop-scroll() -> bool;
+    private property <string> down-key;
+    private property <int> finger;
+    private property <bool> tracking;
+    private property <bool> dragged;
+    out property <bool> pending: self.enabled && tracking && !dragged && item-key == down-key;
+    // Touch feedback on Down would invalidate cached rows during scrolling.
+    out property <bool> mouse-pressed: finger == 0 && pending;
+    pure function near-start() -> bool {
+        return abs(self.mouse-x - self.pressed-x) <= 8px && abs(self.mouse-y - self.pressed-y) <= 8px;
+    }
+    public function cancel-tap() { self.tracking = false; }
+    pointer-event(e) => {
+        if e.kind == PointerEventKind.down {
+            self.finger = e.touch-finger-id;
+            self.down-key = self.item-key;
+            self.tracking = e.button == PointerEventButton.left;
+            self.dragged = self.tracking && self.finger > 0 && self.stop-scroll();
+            if e.button == PointerEventButton.right { self.context(); }
+        } else if e.kind == PointerEventKind.cancel {
+            self.cancel-tap();
+        } else if e.kind == PointerEventKind.move && self.pending && !self.near-start() {
+            self.dragged = true;
+        } else if e.kind == PointerEventKind.up {
+            // Quick flicks can arrive without a separate Move. Check the
+            // final coordinates too, and never activate a recycled row.
+            if self.enabled && self.tracking && e.button == PointerEventButton.left && self.finger == e.touch-finger-id
+                    && self.down-key == self.item-key {
+                if !self.dragged && self.near-start() && self.mouse-x >= 0px && self.mouse-x < self.width
+                        && self.mouse-y >= 0px && self.mouse-y < self.height {
+                    self.tapped();
+                } else if abs(self.mouse-x - self.pressed-x) > 44px
+                        && abs(self.mouse-x - self.pressed-x) > abs(self.mouse-y - self.pressed-y) {
+                    self.swipe(self.mouse-x < self.pressed-x);
+                }
+            }
+            self.cancel-tap();
+        }
+    }
+}
+component MenuTapArea inherits TapArea {
+    Timer {
+        interval: 500ms;
+        running: root.pending;
+        triggered => { root.cancel-tap(); root.context(); }
+    }
+}
+component ListScrollView inherits TouchArea {
+    out property <length> visible-width <=> view.visible-width;
+    out property <length> visible-height <=> view.visible-height;
+    in-out property <length> content-width <=> view.content-width;
+    in-out property <length> content-height <=> view.content-height;
+    in-out property <length> content-y <=> view.content-y;
+    callback pan-swipe(bool);
+    // ScrollView may hold Down for 100 ms. Observe the original touch
+    // without delaying it, including motion that never reaches a row.
+    private property <length> start-x;
+    private property <length> start-y;
+    private property <bool> moved-away;
+    private property <bool> panned;
+    changed has-hover => {
+        if self.has-hover {
+            self.start-x = self.mouse-x;
+            self.start-y = self.mouse-y;
+            self.moved-away = false;
+            self.panned = false;
+        } else {
+            // A mostly horizontal touch can still be grabbed by the vertical
+            // scroll view. In that case the row receives Cancel instead of Up.
+            if self.panned && abs(self.mouse-x - self.start-x) > 44px
+                    && abs(self.mouse-x - self.start-x) > 2 * abs(self.mouse-y - self.start-y) {
+                self.pan-swipe(self.mouse-x < self.start-x);
+            }
+            self.moved-away = false;
+        }
+    }
+    changed mouse-x => {
+        if self.has-hover && abs(self.mouse-x - self.start-x) > 8px {self.moved-away = true;}
+    }
+    // Slint stops inertia on Down and forwards it after the delay or on
+    // release. Allow a few frames for delivery without polling while idle.
+    private property <duration> last-motion: -1s;
+    function moving() -> bool { return animation-tick() - self.last-motion <= 160ms; }
+    changed content-y => {
+        if self.moving() { self.last-motion = animation-tick(); }
+    }
+    public function stop-scroll() -> bool {
+        if self.moving() {
+            self.last-motion = -1s;
+            return true;
+        }
+        return self.moved-away;
+    }
+    view := ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        scrolled => {root.last-motion = animation-tick(); root.panned = true;}
+        @children
+    }
+}
 component GlyphButton inherits Rectangle {
     in property <string> glyph;
     in property <string> label;
@@ -45,13 +151,13 @@ component GlyphButton inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked;
     width: 48px; height: 48px; border-radius: 24px;
-    background: touch.pressed ? Colors.wash : transparent;
+    background: touch.mouse-pressed ? Colors.wash : transparent;
     accessible-role: button;
     accessible-label: label;
     accessible-enabled: enabled;
     accessible-action-default => { if root.enabled {root.clicked();} }
     Icon {text:root.glyph; color:root.tint; opacity:root.enabled ? 1 : 0.38;}
-    touch := TouchArea {enabled:root.enabled;clicked=>{root.clicked();}}
+    touch := TapArea {enabled:root.enabled;tapped=>{root.clicked();}}
 }
 component Caption inherits Text {
     font-size: 13px;
@@ -76,6 +182,7 @@ component Tap inherits Rectangle {
     in property <bool> enabled: true;
     in property <length> size: 15px;
     callback clicked;
+    callback stop-scroll() -> bool;
     accessible-role: button;
     accessible-label: label;
     accessible-enabled: enabled;
@@ -86,7 +193,7 @@ component Tap inherits Rectangle {
     border-radius: 22px;
     border-width: outlined ? 1px : 0px;
     border-color: Colors.rule;
-    opacity: !enabled ? 0.45 : hit.pressed ? 0.74 : 1;
+    opacity: !enabled ? 0.45 : hit.mouse-pressed ? 0.74 : 1;
     background: primary ? Colors.purple : plain || outlined ? transparent : Colors.wash;
     HorizontalLayout {
         padding-left:8px; padding-right:8px; alignment:center;spacing:6px;
@@ -101,7 +208,11 @@ component Tap inherits Rectangle {
         overflow: elide;
     }
     }
-    hit := TouchArea { enabled: root.enabled; clicked => {root.clicked();} }
+    hit := TapArea {
+        enabled: root.enabled;
+        stop-scroll => { return root.stop-scroll(); }
+        tapped => {root.clicked();}
+    }
 }
 component Entry inherits Rectangle {
     in-out property <string> value <=> edit.text;
@@ -177,8 +288,8 @@ component ChatRow inherits Rectangle {
     in property <bool> sectioned;
     callback clicked;
     callback menu;
-    private property <bool> held;
-    private property <string> pressed-key;
+    callback swipe(bool);
+    callback stop-scroll() -> bool;
     private property <bool> saved: item.key == "__saved_messages__";
     private property <bool> section: sectioned && item.header != "";
     height: ChatMetrics.row + (section ? ChatMetrics.header : 0px);
@@ -192,7 +303,7 @@ component ChatRow inherits Rectangle {
     }
     Rectangle {
         height:ChatMetrics.row; y:parent.height - self.height;
-        background: hit.pressed ? Colors.wash : transparent; border-radius:24px;
+        background: hit.mouse-pressed ? Colors.wash : transparent; border-radius:24px;
         accessible-role:button;accessible-label:root.item.title;accessible-action-default=>{root.clicked();}
         HorizontalLayout {
             padding-left:16px; padding-right:16px; spacing:15px;
@@ -220,25 +331,19 @@ component ChatRow inherits Rectangle {
                 if root.item.group:Icon {text:"\u{e15f}";font-size:19px;color:Colors.muted;}
             }
         }
-        hit := TouchArea {
-            clicked => {if !root.held && root.pressed-key == root.item.key {root.clicked();}}
-            pointer-event(e) => {
-                if e.kind == PointerEventKind.down {
-                    root.held=false;
-                    root.pressed-key=root.item.key;
-                    if e.button == PointerEventButton.right {root.held=true;root.menu();}
-                }
-            }
-        }
-        Timer {interval:500ms;running:hit.pressed && !root.held && root.pressed-key == root.item.key && abs(hit.mouse-x - hit.pressed-x)<10px && abs(hit.mouse-y - hit.pressed-y)<10px;
-            triggered=>{root.held=true;root.menu();}
+        hit := MenuTapArea {
+            item-key: root.item.key;
+            stop-scroll => { return root.stop-scroll(); }
+            tapped => {root.clicked();}
+            context => {root.menu();}
+            swipe(next) => {root.swipe(next);}
         }
     }
 }
 // ListView estimates the whole scroll range from the heights currently visible.
 // Here there are exactly two possible headers and a separate floating-button inset.
 // Keep the range fixed while flicking, and recycle a bounded set of ChatRows.
-component ChatList inherits ScrollView {
+component ChatList inherits ListScrollView {
     in property <[Row]> rows;
     in property <bool> android;
     in property <bool> forwarding;
@@ -246,10 +351,10 @@ component ChatList inherits ScrollView {
     in property <string> query;
     callback open(string);
     callback menu(string, int);
+    callback swipe(bool);
     accessible-role: list;
     accessible-orientation: vertical;
     accessible-item-count: rows.length;
-    horizontal-scrollbar-policy: always-off;
     content-width: self.visible-width;
     private property <length> headers: rows.length > 0 ? rows[rows.length - 1].sections * ChatMetrics.header : 0px;
     content-height: rows.length * ChatMetrics.row + headers + (forwarding || rows.length == 0 ? 0px : 84px);
@@ -263,6 +368,15 @@ component ChatList inherits ScrollView {
     changed content-height => {self.clamp-scroll();}
     changed visible-height => {self.clamp-scroll();}
 
+    // Let ScrollView see vertical gestures from the first sample. A wrapping
+    // SwipeGestureHandler would hold the initial press for 100 ms. Cover the
+    // headers and blank space as well as the interactive rows below.
+    TapArea {
+        width: root.visible-width;
+        height: max(root.visible-height, root.content-height);
+        stop-scroll => { return root.stop-scroll(); }
+        swipe(next) => {root.swipe(next);}
+    }
     // Include a guard row at each edge, a partial row, and room for both headers.
     private property <int> slots: min(rows.length, ceil(self.visible-height / ChatMetrics.row) + 5);
     private property <int> first: clamp(floor((-self.content-y - headers) / ChatMetrics.row) - 1, 0, rows.length - slots);
@@ -271,6 +385,11 @@ component ChatList inherits ScrollView {
         // Isolate that change from the per-frame scroll offset and cached text layout.
         private property <int> next-index: slot + ceil((root.first - slot) / max(1, root.slots)) * root.slots;
         private property <int> row-index;
+        // A message can reorder the model before ScrollView forwards Down.
+        // Remember the identity of each visible slot from the first sample.
+        private property <bool> contact: root.has-hover;
+        private property <string> initial-key;
+        changed contact => {if self.contact {self.initial-key = self.item.key;}}
         init => {self.row-index = self.next-index;}
         changed next-index => {self.row-index = self.next-index;}
         item: root.rows[self.row-index];
@@ -280,6 +399,10 @@ component ChatList inherits ScrollView {
         cache-rendering-hint: root.android && root.content-height > root.visible-height;
         clicked => {root.open(self.item.key);}
         menu => {root.menu(self.item.key, self.row-index);}
+        swipe(next) => {root.swipe(next);}
+        stop-scroll => {
+            return root.stop-scroll() || (self.contact && self.initial-key != "" && self.initial-key != self.item.key);
+        }
     }
 }
 component FolderTab inherits Rectangle {
@@ -292,7 +415,7 @@ component FolderTab inherits Rectangle {
     height:rail ? 72px : 42px;
     width:rail ? 100px : min(236px,label.preferred-width + 51px + (tab.badge=="" ? 0px : 30px));
     border-radius:rail ? 12px : 24px;
-    background:current || hit.pressed ? Colors.wash : transparent;
+    background:current || hit.mouse-pressed ? Colors.wash : transparent;
     accessible-role:button;accessible-label:tab.title; accessible-action-default=>{root.choose();}
     Icon {x:root.rail?0px:12px;y:root.rail?6px:0px;width:root.rail?parent.width:20px;height:root.rail?30px:parent.height; font-size:root.rail?26px:18px;text:root.symbol;color:root.tint;}
     label := Text {x:root.rail?2px:38px; y:root.rail?36px:0px;
@@ -306,7 +429,7 @@ component FolderTab inherits Rectangle {
         background:root.current?Colors.purple:Colors.rule.with-alpha(0.5);
         badge-text:=Text {text:root.tab.badge;horizontal-alignment:center;vertical-alignment:center;color:root.current ? Colors.on-accent : Colors.ink;font-size:11px;font-weight:600;}
     }
-    hit := TouchArea {clicked=>{root.choose();}}
+    hit := TapArea {item-key:root.tab.key;tapped=>{root.choose();}}
 }
 component FileChip inherits Rectangle {
     in property <Row> file;
@@ -353,6 +476,7 @@ component FileChip inherits Rectangle {
 component UpdatePanel inherits VerticalLayout {
     in property <UpdateInfo> info;
     callback action(string);
+    callback stop-scroll() -> bool;
     spacing: 14px; alignment: start;
     HorizontalLayout {
         spacing: 12px;
@@ -375,11 +499,13 @@ component UpdatePanel inherits VerticalLayout {
         }
     }
     if root.info.version != "": Tap {
+        stop-scroll => {return root.stop-scroll();}
         primary: true; enabled: !root.info.busy;
         label: root.info.progress >= 0 ? "Загрузка " + root.info.progress + "%" : "Установить обновление";
         clicked => {root.action("update-install");}
     }
     if root.info.supported: Tap {
+        stop-scroll => {return root.stop-scroll();}
         outlined: true; enabled: !root.info.busy; label: "Проверить обновления";
         clicked => {root.action("update-check");}
     }
@@ -387,6 +513,7 @@ component UpdatePanel inherits VerticalLayout {
         text: "Если macOS заблокировала пакет, разрешите его открытие в разделе «Конфиденциальность и безопасность».";
     }
     if root.info.security: Tap {
+        stop-scroll => {return root.stop-scroll();}
         plain: true; label: "Настройки безопасности"; enabled: !root.info.busy;
         clicked => {root.action("update-security");}
     }
@@ -650,7 +777,7 @@ export component MainWindow inherits Window {
             }
             if root.page=="chats": ConnectionIndicator {
                 online:root.online;offline:root.offline;error:root.network-error;
-                TouchArea {clicked=>{root.show("network");}}
+                TapArea {tapped=>{root.show("network");}}
             }
             if root.page == "forward": Nav {title: "Переслать";back => {root.back();}}
             HorizontalLayout {
@@ -716,30 +843,26 @@ export component MainWindow inherits Window {
                             Icon {text:root.query!=""?"\u{e568}":"\u{f091}";font-size:55px;color:Colors.rule;height:62px;}
                             Caption {text:root.query!=""?"Пиры и группы не найдены":"В этой папке пока нет чатов";font-size:16px;horizontal-alignment:center;}
                         }
-                        SwipeGestureHandler {
-                            handle-swipe-left:root.page=="chats";handle-swipe-right:root.page=="chats";
-                            swiped=>{if abs(self.current-position.x - self.pressed-position.x)>44px {
-                                root.event("step-folder",self.current-position.x < self.pressed-position.x ? "next" : "prev","");
-                            }}
-                            ChatList {
-                                rows: root.chats; android: root.android; forwarding: root.page == "forward";
-                                filter: root.filter; query: root.query;
-                                open(key) => {if root.page=="forward" {root.event("forward",root.selected.key,key);}
-                                    else {root.event("open",key,"");}}
-                                menu(key, index) => {if root.page=="chats" {root.event("context",key,index);}}
-                            }
+                        ChatList {
+                            rows: root.chats; android: root.android; forwarding: root.page == "forward";
+                            filter: root.filter; query: root.query;
+                            open(key) => {if root.page=="forward" {root.event("forward",root.selected.key,key);}
+                                else {root.event("open",key,"");}}
+                            menu(key, index) => {if root.page=="chats" {root.event("context",key,index);}}
+                            swipe(next) => {if root.page=="chats" {root.event("step-folder",next ? "next" : "prev","");}}
+                            pan-swipe(next) => {if root.android || root.ios {self.swipe(next);}}
                         }
                         if root.page=="chats" && area.height>105px: Rectangle {
                             width:root.width<350px?56px:167px;height:56px;border-radius:16px;
                             x:parent.width - self.width - 16px;y:parent.height - self.height - 16px;
-                            background:fab-hit.pressed?Colors.rule:Colors.wash;
+                            background:fab-hit.mouse-pressed?Colors.rule:Colors.wash;
                             drop-shadow-color:#00000020;drop-shadow-offset-y:3px;drop-shadow-blur:8px;
                             accessible-role:button;accessible-label:"Новая группа";accessible-action-default=>{root.show("new");}
                             HorizontalLayout {alignment:center;spacing:10px;
                                 Icon {text:"\u{e2ec}";color:Colors.ink;}
                                 if root.width>=350px:Text {text:"Новая группа";font-weight:500;vertical-alignment:center;font-size:14px;color:Colors.ink;}
                             }
-                            fab-hit:=TouchArea {clicked=>{root.show("new");}}
+                            fab-hit:=TapArea {tapped=>{root.show("new");}}
                         }
                     }
                 }
@@ -819,9 +942,8 @@ export component MainWindow inherits Window {
                 }
                 ConnectionIndicator {online: root.online; offline: root.offline; error: root.network-error;}
                 HorizontalLayout {
-                    if root.section < 0 || root.wide-settings: ScrollView {
+                    if root.section < 0 || root.wide-settings: settings-list := ListScrollView {
                         width: root.wide-settings ? 310px : root.width - root.safe-area-insets.left - root.safe-area-insets.right;
-                        horizontal-scrollbar-policy: always-off;
                         VerticalLayout {
                             padding-left: 10px; padding-right: 10px; padding-top: 12px; padding-bottom: 12px; alignment: start;
                             for option[i] in root.sections: VerticalLayout {
@@ -829,7 +951,7 @@ export component MainWindow inherits Window {
                                 item := Rectangle {
                                     private property <bool> current: root.wide-settings && root.section == i;
                                     height: 56px; border-radius: 26px;
-                                    background: self.current ? Colors.purple : tile.pressed ? Colors.wash : transparent;
+                                    background: self.current ? Colors.purple : tile.mouse-pressed ? Colors.wash : transparent;
                                     accessible-role: button;
                                     accessible-label: option.title;
                                     accessible-action-default => {root.settings-section = i;}
@@ -850,18 +972,21 @@ export component MainWindow inherits Window {
                                         }
                                         Icon {text: "\u{e15f}"; font-size: 18px; color: item.current ? Colors.on-accent : Colors.muted;}
                                     }
-                                    tile := TouchArea {enabled: !root.busy; clicked => {
-                                        root.notice = "";
-                                        root.settings-section = i;
-                                        if i == 0 {root.profile-edit = root.login;}
-                                    }}
+                                    tile := TapArea {
+                                        enabled: !root.busy;
+                                        stop-scroll => {return settings-list.stop-scroll();}
+                                        tapped => {
+                                            root.notice = "";
+                                            root.settings-section = i;
+                                            if i == 0 {root.profile-edit = root.login;}
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                     if root.wide-settings: Rectangle {width: 1px; background: Colors.rule;}
-                    if root.section >= 0: ScrollView {
-                        horizontal-scrollbar-policy: always-off;
+                    if root.section >= 0: settings-detail := ListScrollView {
                         horizontal-stretch: 1;
                         private property <int> shown: root.section;
                         changed shown => {self.content-y = 0px;}
@@ -873,6 +998,7 @@ export component MainWindow inherits Window {
                             if root.wide-settings: Heading {text: root.sections[root.section].title; font-weight: 400;}
                             if root.section == 8: UpdatePanel {
                                 info: root.update-info;
+                                stop-scroll => {return settings-detail.stop-scroll();}
                                 action(kind) => {root.event(kind,"","");}
                             }
                             if root.section == 0: VerticalLayout {
@@ -881,6 +1007,7 @@ export component MainWindow inherits Window {
                                 Entry {hint:"Логин"; value <=> root.profile-edit; locked:root.busy;}
                                 if root.profile-edit != root.login: Caption {text:"Изменить логин можно в автономном режиме до появления истории и групп. Ссылка на ваш профиль изменится.";}
                                 if root.profile-edit != root.login: Tap {
+                                    stop-scroll => {return settings-detail.stop-scroll();}
                                     label: "Сохранить"; primary:true; enabled: !root.busy && root.profile-edit != "";
                                     clicked => {root.event("login",root.profile-edit,"");}
                                 }
@@ -898,7 +1025,7 @@ export component MainWindow inherits Window {
                                 ]: VerticalLayout {
                                     if root.section == link.section: Rectangle {
                                         height: max(60px, entry-detail.preferred-height + 16px);
-                                        border-radius: 20px; background: link-hit.pressed ? Colors.wash : transparent;
+                                        border-radius: 20px; background: link-hit.mouse-pressed ? Colors.wash : transparent;
                                         accessible-role: button; accessible-label: link.label;
                                         accessible-action-default => {root.settings-link(link.target);}
                                         HorizontalLayout {
@@ -911,7 +1038,11 @@ export component MainWindow inherits Window {
                                             }
                                             Icon {text:"\u{e15f}"; color:Colors.muted;}
                                         }
-                                        link-hit := TouchArea {enabled: !root.busy; clicked => {root.settings-link(link.target);}}
+                                        link-hit := TapArea {
+                                            enabled: !root.busy;
+                                            stop-scroll => {return settings-detail.stop-scroll();}
+                                            tapped => {root.settings-link(link.target);}
+                                        }
                                     }
                                 }
                             }
@@ -920,6 +1051,7 @@ export component MainWindow inherits Window {
                                 font-size: 15px;
                             }
                             if root.section == 3 && root.android: Tap {
+                                stop-scroll => {return settings-detail.stop-scroll();}
                                 label: "Настройки уведомлений Android"; plain: true;
                                 clicked => {root.event("alert-settings","","");}
                             }
@@ -929,6 +1061,7 @@ export component MainWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 4px;
                                     for choice in [{key:"1d",title:"1 день"},{key:"1w",title:"1 неделя"},{key:"1m",title:"1 месяц"}]: Tap {
+                                        stop-scroll => {return settings-detail.stop-scroll();}
                                         label:choice.title; size:14px; primary:root.ttl == choice.key;
                                         clicked => {root.event("ttl",choice.key,"");}
                                     }
@@ -941,6 +1074,7 @@ export component MainWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 4px;
                                     for theme[t] in ["Системная", "Светлая", "Тёмная"]: Tap {
+                                        stop-scroll => {return settings-detail.stop-scroll();}
                                         label: theme; size: root.width < 365px ? 12px : 14px; primary: root.theme-mode == t;
                                         clicked => {root.event("theme","" + t,"");}
                                     }
@@ -955,7 +1089,10 @@ export component MainWindow inherits Window {
                                         accessible-role:button; accessible-label:"Цвет " + (i + 1);
                                         accessible-action-default => {root.event("accent","" + i,"");}
                                         if i == root.accent-index: Icon {text:"\u{e156}"; color:white;}
-                                        TouchArea {clicked => {root.event("accent","" + i,"");}}
+                                        TapArea {
+                                            stop-scroll => {return settings-detail.stop-scroll();}
+                                            tapped => {root.event("accent","" + i,"");}
+                                        }
                                     }
                                 }
                             }
@@ -995,7 +1132,11 @@ export component MainWindow inherits Window {
                                                 }
                                             }
                                         }
-                                        TouchArea {enabled: !root.busy; clicked => {root.event(flag.key,"","");}}
+                                        TapArea {
+                                            enabled: !root.busy;
+                                            stop-scroll => {return settings-detail.stop-scroll();}
+                                            tapped => {root.event(flag.key,"","");}
+                                        }
                                     }
                                 }
                             }
@@ -1011,7 +1152,11 @@ export component MainWindow inherits Window {
                             if root.section == 6: VerticalLayout {
                                 spacing:12px;
                                 Caption {text:"Выберите стикер, чтобы изменить его. Удерживайте стикер или папку, чтобы открыть меню.";font-size:15px;}
-                                Tap {label:"Управление коллекцией";primary:true;clicked=>{root.show("stickers");}}
+                                Tap {
+                                    label:"Управление коллекцией"; primary:true;
+                                    stop-scroll => {return settings-detail.stop-scroll();}
+                                    clicked=>{root.show("stickers");}
+                                }
                             }
                         }
                     }
@@ -1053,7 +1198,7 @@ export component MainWindow inherits Window {
                                 Caption {text:entry.note;}
                             }
                         }
-                        TouchArea {enabled:!root.busy; clicked => {root.event("select-storage",entry.key,"");}}
+                        TapArea {enabled:!root.busy; item-key:entry.key; tapped => {root.event("select-storage",entry.key,"");}}
                     }
                 }
                 Tap {
@@ -1638,24 +1783,17 @@ export component MainWindow inherits Window {
                         spacing:6px; padding-left:12px; padding-right:12px;
                         for cat in root.categories: Rectangle {
                             height:48px; width:max(70px,label.preferred-width + 28px);
-                            private property <bool> held;
                             label := Text {
                                 text:cat.title; color:root.category == cat.key ? Colors.purple : Colors.muted;
                                 font-size:15px; font-weight:500; vertical-alignment:center; horizontal-alignment:center;
                             }
                             if root.category == cat.key: Rectangle {height:3px; y:parent.height - 3px; background:Colors.purple; border-radius:2px;}
-                            tab := TouchArea {
+                            MenuTapArea {
                                 enabled:!root.busy;
-                                clicked => {if !parent.held {root.event("category",cat.key,"");}}
-                                pointer-event(e) => {
-                                    if e.kind == PointerEventKind.down {
-                                        parent.held=false;
-                                        if e.button==PointerEventButton.right {parent.held=true; root.event("category",cat.key,""); root.sticker-form("folder",-1,"");}
-                                    }
-                                }
+                                item-key:cat.key;
+                                tapped => {root.event("category",cat.key,"");}
+                                context => {root.event("category",cat.key,""); root.sticker-form("folder",-1,"");}
                             }
-                            Timer {interval:500ms; running:tab.pressed && !parent.held && abs(tab.mouse-x - tab.pressed-x)<10px;
-                                triggered => {parent.held=true; root.event("category",cat.key,""); root.sticker-form("folder",-1,"");}}
                         }
                     }
                 }
@@ -1663,38 +1801,29 @@ export component MainWindow inherits Window {
                 ListView {
                     horizontal-scrollbar-policy:always-off;
                     for s[i] in root.stickers: Rectangle {
-                        height:max(54px,art.preferred-height + 18px); background:sticker-hit.pressed ? Colors.wash : transparent;
+                        height:max(54px,art.preferred-height + 18px); background:sticker-hit.mouse-pressed ? Colors.wash : transparent;
                         HorizontalLayout {
                             padding-left:12px; padding-right:8px;
-                            sticker-body := Rectangle {
-                                private property <bool> held;
+                            Rectangle {
                                 accessible-role:button; accessible-label:s.title;
                                 horizontal-stretch:1;
                                 art := Text {
                                     text:s.title; font-size:19px; color:Colors.ink; wrap:word-wrap;
                                     vertical-alignment:center; horizontal-alignment:center;
                                 }
-                                sticker-hit := TouchArea {
+                                sticker-hit := MenuTapArea {
                                     enabled:!root.busy;
-                                    clicked => {
-                                        if !sticker-body.held {
-                                            if root.source-page=="settings" {root.sticker-form("edit",i,s.title);}
-                                            else if root.editing!="" {root.draft+=s.title; root.show("chat");}
-                                            else {root.event("send-sticker",s.title,"");}
-                                        }
+                                    item-key:s.title;
+                                    tapped => {
+                                        if root.source-page=="settings" {root.sticker-form("edit",i,s.title);}
+                                        else if root.editing!="" {root.draft+=s.title; root.show("chat");}
+                                        else {root.event("send-sticker",s.title,"");}
                                     }
-                                    pointer-event(e) => {
-                                        if e.kind==PointerEventKind.down {
-                                            sticker-body.held=false;
-                                            if e.button==PointerEventButton.right {sticker-body.held=true;root.sticker-form("menu",i,s.title);}
-                                        }
-                                    }
+                                    context => {root.sticker-form("menu",i,s.title);}
                                 }
                             }
                             GlyphButton {glyph:"\u{e404}";label:"Действия со стикером";clicked => {root.sticker-form("menu",i,s.title);}}
                         }
-                        Timer {interval:500ms; running:sticker-hit.pressed && !sticker-body.held && abs(sticker-hit.mouse-y - sticker-hit.pressed-y)<10px;
-                            triggered=>{sticker-body.held=true;root.sticker-form("menu",i,s.title);}}
                     }
                 }
                 HorizontalLayout {

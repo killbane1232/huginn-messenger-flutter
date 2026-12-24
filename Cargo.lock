@@ -2029,6 +2029,7 @@ dependencies = [
  "chrono",
  "huginn-core",
  "huginn-network",
+ "i-slint-core",
  "jni 0.21.1",
  "png",
  "qrcode",

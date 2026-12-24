@@ -282,6 +282,9 @@ mod chat_tests;
 #[path = "settings_test.rs"]
 mod settings_test;
 
+#[path = "touch_tests.rs"]
+mod touch_tests;
+
 #[test]
 fn back_unwinds_one_layer_at_a_time() -> Result<()> {
     let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -415,11 +418,9 @@ fn offline_new_peer_keeps_failed_message_until_retry() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn rapid_chat_scroll_recycles_rows_and_opens_the_visible_chat() -> Result<()> {
-    use std::{cell::Cell, collections::HashSet};
-
-    // Run each wheel animation to completion without depending on machine speed.
+// Advance gestures and animations independently of the test machine's speed.
+fn timed_window() -> Result<(Rc<MinimalSoftwareWindow>, Rc<std::cell::Cell<Duration>>)> {
+    use std::cell::Cell;
     struct ScrollPlatform(Rc<MinimalSoftwareWindow>, Rc<Cell<Duration>>);
     impl backend::Platform for ScrollPlatform {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
@@ -432,6 +433,13 @@ fn rapid_chat_scroll_recycles_rows_and_opens_the_visible_chat() -> Result<()> {
     let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock = Rc::new(Cell::new(Duration::ZERO));
     backend::set_platform(Box::new(ScrollPlatform(w.clone(), clock.clone())))?;
+    Ok((w, clock))
+}
+
+#[test]
+fn rapid_chat_scroll_recycles_rows_and_opens_the_visible_chat() -> Result<()> {
+    use std::collections::HashSet;
+    let (w, clock) = timed_window()?;
     let ui = MainWindow::new()?;
     ui.show()?;
     w.set_size(PhysicalSize::new(390, 812));

@@ -2,6 +2,9 @@ import base64
 import hashlib
 import importlib.util
 import io
+import plistlib
+import re
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stdout
 from pathlib import Path
 import unittest
@@ -19,11 +22,42 @@ class ReleaseCompatibilityTests(unittest.TestCase):
         self.pem = '-----BEGIN CERTIFICATE-----\n' + base64.b64encode(self.certificate).decode() + '\n-----END CERTIFICATE-----\n'
 
     def verify_apk(self, package=None, certificates=None):
-        package = package or "package: name='com.example.huginn_messenger' versionCode='61'"
+        package = package or "package: name='com.example.huginn_messenger' versionCode='87'"
         certificates = self.pem if certificates is None else certificates
         with patch.object(compatibility, 'CONTRACT', self.contract), patch.object(compatibility, 'run', side_effect=[package, certificates]) as run, redirect_stdout(io.StringIO()):
             compatibility.android(Path('fixture.apk'), Path('/sdk'))
             self.assertIn('--print-certs-pem', run.call_args.args)
+
+    def test_release_metadata(self):
+        root = compatibility.ROOT
+        contract = compatibility.CONTRACT
+        manifest = ET.parse(root / "android/AndroidManifest.xml").getroot()
+        android = "{http://schemas.android.com/apk/res/android}"
+        self.assertEqual(manifest.attrib["package"], contract["android_application_id"])
+        build = int(manifest.attrib[android + "versionCode"])
+        self.assertGreater(build, contract["android_previous_version_code"])
+        version = re.search(r'^version = "([^"]+)"', (root / "crates/mobile/Cargo.toml").read_text(), re.M)[1]
+        self.assertEqual(manifest.attrib[android + "versionName"], version)
+        for os in ["ios", "macos"]:
+            info = plistlib.loads((root / os / "Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleIdentifier"], contract[os + "_bundle_id"])
+            self.assertEqual(info["CFBundleShortVersionString"], version)
+            self.assertGreater(int(info["CFBundleVersion"]), contract["minimum_previous_build_number"])
+            self.assertEqual(info["CFBundleExecutable"], "huginn_messenger")
+        rights = plistlib.loads((root / "macos/Release.entitlements").read_bytes())
+        for right in ("app-sandbox", "network.client", "network.server", "files.user-selected.read-write"):
+            self.assertTrue(rights["com.apple.security." + right])
+
+    def test_universal_macos_accepts_either_slice_order(self):
+        for result in ('arm64 x86_64', 'x86_64 arm64'):
+            with patch.object(compatibility, 'run', return_value=result) as run:
+                compatibility.verify_architectures(Path('a path/Huginn'))
+                run.assert_called_once_with('xcrun', 'lipo', '-archs', 'a path/Huginn')
+
+    def test_macos_rejects_thin_or_incompatible_slice(self):
+        for result in ('arm64', 'x86_64', 'arm64e x86_64', ''):
+            with patch.object(compatibility, 'run', return_value=result), self.assertRaises(SystemExit):
+                compatibility.verify_architectures(Path('Huginn'))
 
     def test_hashes_certificate_without_depending_on_signer_labels(self):
         self.verify_apk(certificates='Signer information in an SDK-specific format\n' + self.pem)
@@ -39,11 +73,11 @@ class ReleaseCompatibilityTests(unittest.TestCase):
 
     def test_rejects_isolated_application_id(self):
         with self.assertRaisesRegex(SystemExit, 'applicationId'):
-            self.verify_apk("package: name='com.example.huginn_messenger.rns' versionCode='61'")
+            self.verify_apk("package: name='com.example.huginn_messenger.rns' versionCode='87'")
 
     def test_rejects_non_increasing_version_code(self):
         with self.assertRaisesRegex(SystemExit, 'versionCode'):
-            self.verify_apk("package: name='com.example.huginn_messenger' versionCode='60'")
+            self.verify_apk("package: name='com.example.huginn_messenger' versionCode='86'")
 
 
 if __name__ == '__main__':

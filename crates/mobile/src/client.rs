@@ -1,0 +1,1111 @@
+//! All SQLite and network work is serialized off the UI event loop. Network
+//! callbacks post a refresh hint; they never wait for the renderer.
+use crate::profiles::Catalog;
+use crate::settings::{self, Connection, Folder, Preferences};
+use anyhow::{bail, ensure, Context, Result};
+use huginn_core::{Core, SAVED_MESSAGES};
+use huginn_network::Network;
+use serde_json::{json, Value};
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc};
+
+const HISTORY_PAGE: usize = 64;
+
+pub fn field<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+pub fn list(value: &Value) -> &[Value] {
+    value.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+#[derive(Debug)]
+pub enum Command {
+    Boot,
+    Create(String),
+    Connect(Connection),
+    Disconnect,
+    Refresh,
+    Focus(bool),
+    Open(String),
+    Older,
+    Resolve(String),
+    Send {
+        chat: String,
+        body: String,
+        file: String,
+        sticker: bool,
+        reply: String,
+        edit: String,
+        revision: i64,
+        version: String,
+    },
+    Sticker(settings::StickerChange),
+    Action(String, String, String),
+    End,
+}
+
+#[derive(Default)]
+pub struct Snapshot {
+    pub me: Value,
+    pub status: Value,
+    pub chats: Value,
+    pub active: String,
+    pub items: Vec<Value>,
+    pub more: bool,
+    pub prefs: Preferences,
+    pub device: settings::DeviceSettings,
+    pub storage: Option<crate::storage::Inventory>,
+    pub connection: Option<Connection>,
+    pub ttl: String,
+    pub invites: Value,
+    pub downloads: Value,
+    pub attachment: Option<Value>,
+    pub done: String,
+    pub catalog: Catalog,
+    pub code: String,
+}
+
+pub struct Client {
+    base: PathBuf,
+    profile_failed: bool,
+    catalog: Catalog,
+    offer: String,
+    attachment: Option<Value>,
+    root: PathBuf,
+    account: Option<Arc<Core>>,
+    network: Option<Network>,
+    active: String,
+    history_len: usize,
+    oldest: String,
+    prefs: Preferences,
+    device: settings::DeviceSettings,
+    storage: crate::storage::Inventory,
+    connection: Option<Connection>,
+    focused: bool,
+    announced: HashSet<String>,
+    tx: mpsc::Sender<Command>,
+}
+
+impl Client {
+    fn new(root: PathBuf, tx: mpsc::Sender<Command>) -> Self {
+        Self {
+            base: root.clone(),
+            profile_failed: false,
+            catalog: Catalog::default(),
+            offer: String::new(),
+            attachment: None,
+            root,
+            account: None,
+            network: None,
+            active: String::new(),
+            history_len: HISTORY_PAGE,
+            oldest: String::new(),
+            prefs: Preferences::default(),
+            device: settings::DeviceSettings::default(),
+            storage: crate::storage::Inventory::default(),
+            connection: None,
+            focused: false,
+            announced: HashSet::new(),
+            tx,
+        }
+    }
+    fn core(&self) -> Result<&Core> {
+        self.account.as_deref().context("Сначала создайте профиль")
+    }
+    fn open_account(&mut self, login: &str) -> Result<()> {
+        std::fs::create_dir_all(self.root.join("rns"))?;
+        self.prefs = settings::read(&self.root.join("preferences.json"))?.unwrap_or_default();
+        self.device = settings::DeviceSettings::load(&self.base, self.prefs.dark)?;
+        let db = self.root.join("huginn.db");
+        self.account = Some(Arc::new(Core::open(db, login)?));
+        self.connection = settings::read(&self.root.join("rns/connection.json"))?;
+        Ok(())
+    }
+    fn switch(&mut self, catalog: Catalog) -> Result<()> {
+        let path = catalog.path(&self.base, &catalog.active)?;
+        let db = path.join("huginn.db");
+        ensure!(db.is_file(), "База профиля недоступна");
+        let account = Arc::new(Core::open(db, "")?);
+        let prefs = settings::read(&path.join("preferences.json"))?.unwrap_or_default();
+        let connection: Option<Connection> = settings::read(&path.join("rns/connection.json"))?;
+        catalog.save(&self.base)?;
+        self.disconnect();
+        self.announced.clear();
+        self.storage = crate::storage::Inventory::default();
+        self.root = path;
+        self.catalog = catalog;
+        self.account = Some(account);
+        self.prefs = prefs;
+        self.connection = connection.clone();
+        self.open(String::new());
+        if let Some(c) = connection {
+            self.connect(c)?
+        }
+        Ok(())
+    }
+    fn disconnect(&mut self) {
+        self.offer.clear();
+        if let Some(net) = self.network.take() {
+            net.stop();
+        }
+        crate::platform::network(false, false);
+    }
+    fn connect(&mut self, c: Connection) -> Result<()> {
+        let config = c.config()?;
+        let root = self.root.join("rns");
+        let path = root.join("config");
+        let core = self.account.as_ref().context("Нет профиля")?.clone();
+        self.disconnect();
+        settings::save(&path, config)?;
+        crate::platform::network(true, c.auto());
+        let res = (|| -> Result<_> {
+            let network = Network::start(core.clone(), &path, &c.destination)?;
+            core.save_config(
+                &json!({"muninn":c.destination,"rns_config":path,"muninn_servers":[]}),
+            )?;
+            settings::save(
+                &root.join("connection.json"),
+                serde_json::to_vec_pretty(&c)?,
+            )?;
+            let tx = self.tx.clone();
+            network.set_on_change(move || {
+                let _ = tx.send(Command::Refresh);
+            });
+            Ok(network)
+        })();
+        if res.is_err() {
+            crate::platform::network(false, false);
+        }
+        self.network = Some(res?);
+        self.connection = Some(c);
+        Ok(())
+    }
+    fn save_prefs(&mut self, update: impl FnOnce(&mut Preferences) -> Result<()>) -> Result<()> {
+        let mut next = self.prefs.clone();
+        update(&mut next)?;
+        settings::save(
+            &self.root.join("preferences.json"),
+            serde_json::to_vec_pretty(&next)?,
+        )?;
+        self.prefs = next;
+        Ok(())
+    }
+    fn resolve(&self, input: &str) -> Result<String> {
+        let key = settings::parse_peer(input)?;
+        if self.core()?.me()?["peer_key"] == key {
+            return Ok(SAVED_MESSAGES.to_owned());
+        }
+        if field(&self.core()?.peer(&key)?, "encryption_key").is_empty() {
+            let net = self
+                .network
+                .as_ref()
+                .context("Для нового контакта подключитесь к Muninn")?;
+            net.search(&key)?;
+            ensure!(
+                !field(&self.core()?.peer(&key)?, "encryption_key").is_empty(),
+                "Контакт пока недоступен"
+            );
+        }
+        Ok(key)
+    }
+    fn open(&mut self, key: String) {
+        self.active = key;
+        self.attachment = None;
+        self.history_len = HISTORY_PAGE;
+        self.oldest.clear();
+    }
+    fn wake(&self) {
+        if let Some(net) = &self.network {
+            net.wake();
+        }
+    }
+    fn apply(&mut self, cmd: Command) -> Result<String> {
+        let mut done = if matches!(cmd, Command::Refresh | Command::Focus(_)) {
+            String::new()
+        } else {
+            "ready".into()
+        };
+        match cmd {
+            Command::Boot => {
+                self.profile_failed = true;
+                #[cfg(any(
+                    test,
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos",
+                    target_os = "linux"
+                ))]
+                {
+                    self.base = crate::migration::profile(&self.base)?;
+                }
+                self.catalog = Catalog::load(&self.base)?;
+                self.root = self.catalog.path(&self.base, &self.catalog.active)?;
+                ensure!(
+                    self.catalog.profiles.is_empty() || self.root.join("huginn.db").is_file(),
+                    "База профиля недоступна"
+                );
+                if self.root.join("huginn.db").exists() {
+                    self.open_account("")?;
+                    self.profile_failed = false;
+                    if let Some(c) = self.connection.clone() {
+                        self.connect(c)?
+                    }
+                } else {
+                    self.profile_failed = false;
+                    self.connection = settings::read(&self.root.join("rns/connection.json"))?;
+                    if let Some(c) = &self.connection {
+                        c.config()?;
+                    }
+                }
+                done = "boot".into();
+            }
+            Command::Create(name) => {
+                ensure!(
+                    self.account.is_none()
+                        && !name.trim().is_empty()
+                        && name.chars().count() <= 64
+                        && !name.contains(':')
+                        && !name.chars().any(char::is_control),
+                    "Укажите имя до 64 символов без двоеточия"
+                );
+                self.open_account(name.trim())?;
+                if let Some(c) = self.connection.clone() {
+                    self.connect(c)?;
+                }
+                done = "created".into();
+            }
+            Command::Connect(c) => {
+                if self.account.is_none() {
+                    c.config()?;
+                    std::fs::create_dir_all(self.root.join("rns"))?;
+                    settings::save(
+                        &self.root.join("rns/connection.json"),
+                        serde_json::to_vec_pretty(&c)?,
+                    )?;
+                    self.connection = Some(c);
+                } else {
+                    self.connect(c)?;
+                }
+                done = "connected".into();
+            }
+            Command::Disconnect => {
+                self.disconnect();
+                let path = self.root.join("rns/connection.json");
+                if path.exists() {
+                    std::fs::remove_file(path)?;
+                }
+                self.connection = None;
+                if let Some(core) = &self.account {
+                    core.save_config(&json!({"muninn":"","rns_config":""}))?;
+                }
+                done = "disconnected".into();
+            }
+            Command::Focus(focused) => {
+                self.focused = focused;
+                if focused {
+                    self.wake()
+                }
+            }
+            Command::Refresh | Command::End => {}
+            Command::Open(key) => {
+                self.open(key);
+                done = "open".into();
+            }
+            Command::Older => {
+                // Slint may deliver the change of at-end after the request
+                // for older messages. Keep the newly requested page in either order.
+                self.focused = false;
+                self.history_len += HISTORY_PAGE;
+                done = "older".into();
+            }
+            Command::Resolve(input) => {
+                // Opening a shared address is local. Resolve the delivery keys
+                // only when the user explicitly sends a message or invitation.
+                let key = settings::parse_peer(&input)?;
+                self.open(if self.core()?.me()?["peer_key"] == key {
+                    SAVED_MESSAGES.to_owned()
+                } else {
+                    key
+                });
+                done = "open".into();
+            }
+            Command::Send {
+                chat,
+                body,
+                file,
+                sticker,
+                reply,
+                edit,
+                revision,
+                version,
+            } => {
+                let body = if sticker { body.as_str() } else { body.trim() };
+                ensure!(
+                    !body.is_empty() || !file.is_empty(),
+                    "Введите сообщение или выберите файл"
+                );
+                if !edit.is_empty() {
+                    let original = self.core()?.message(&edit)?;
+                    ensure!(
+                        original["chat_id"] == chat && file.is_empty(),
+                        "Проверьте редактируемое сообщение"
+                    );
+                    let body = crate::model::edit_text(field(&original, "text"), body);
+                    self.core()?.edit_json(&json!({"message_id":edit,"chat_id":chat,"text":body,"expected_revision":revision,"expected_revision_id":version}))?;
+                } else {
+                    if chat.contains(':')
+                        && field(&self.core()?.peer(&chat)?, "encryption_key").is_empty()
+                    {
+                        settings::parse_peer(&chat)?;
+                        // A missing directory record or an offline connection must
+                        // still leave a local message with send_error for retry.
+                        if let Some(net) = &self.network {
+                            let _ = net.search(&chat);
+                        }
+                    }
+                    let mut request = json!({"chat_id":chat,"text":body});
+                    if !file.is_empty() {
+                        request["files"] = json!([file]);
+                    }
+                    if !reply.is_empty() {
+                        let source = self.core()?.message(&reply)?;
+                        ensure!(source["chat_id"] == chat, "Сообщение для ответа недоступно");
+                        request["text"] = json!(crate::model::reply_text(
+                            field(&source, "from").split(':').next().unwrap_or_default(),
+                            &crate::model::message_preview(&source),
+                            body,
+                        ));
+                        request["reply_to"] = json!(reply);
+                    }
+                    self.core()?.send_json(&request)?;
+                }
+                self.wake();
+                done = if sticker { "sticker-sent" } else { "sent" }.into();
+            }
+            Command::Sticker(change) => {
+                self.save_prefs(|p| {
+                    let chosen = p.update_stickers(&change)?;
+                    done = format!("stickers:{chosen}");
+                    Ok(())
+                })?;
+            }
+            Command::Action(kind, a, b) => match kind.as_str() {
+                "offer" => {
+                    let network = self.network.as_ref().context("Подключитесь к Muninn")?;
+                    ensure!(
+                        network.status()["connected"] == true,
+                        "Дождитесь подключения к Muninn"
+                    );
+                    self.offer = network.pairing_code()?;
+                    done = "offer".into();
+                }
+                "close-offer" => {
+                    if let Some(net) = &self.network {
+                        net.cancel_pairing()
+                    }
+                    self.offer.clear();
+                }
+                "restore" => {
+                    ensure!(
+                        self.account.is_none() && !self.root.join("huginn.db").try_exists()?,
+                        "Профиль уже существует"
+                    );
+                    let cfg = self
+                        .connection
+                        .clone()
+                        .context("Сначала укажите параметры подключения к Muninn")?;
+                    let path = self.root.join("rns/config");
+                    settings::save(&path, cfg.config()?)?;
+                    crate::platform::network(true, cfg.auto());
+                    let transfer = Network::request_first_profile(&path, &cfg.destination, &a);
+                    crate::platform::network(false, false);
+                    drop(transfer?.apply_to_new(self.root.join("huginn.db"))?);
+                    self.open_account("")?;
+                    self.connect(cfg)?;
+                    done = "created".into();
+                }
+                "receive" => {
+                    let network = self.network.as_ref().context("Подключитесь к Muninn")?;
+                    let incoming = network.request_profile(&a)?;
+                    let me = self.core()?.me()?;
+                    ensure!(
+                        incoming.account() != field(&me, "peer_key"),
+                        "Этот профиль уже активен"
+                    );
+                    let label = incoming
+                        .account()
+                        .split(':')
+                        .next()
+                        .context("Не указано имя")?;
+                    let catalog = self.catalog.with_new(field(&me, "login"), label);
+                    let path = catalog.path(&self.base, &catalog.active)?;
+                    std::fs::create_dir_all(path.join("rns"))?;
+                    let cfg = self.connection.as_ref().context("Нет настроек сети")?;
+                    settings::save(
+                        &path.join("rns/connection.json"),
+                        serde_json::to_vec_pretty(cfg)?,
+                    )?;
+                    drop(incoming.apply_to_new(path.join("huginn.db"))?);
+                    self.switch(catalog)?;
+                    done = "switched".into();
+                }
+                "switch" => {
+                    let mut catalog = self.catalog.clone();
+                    catalog.active = a;
+                    self.switch(catalog)?;
+                    done = "switched".into();
+                }
+                "group" => {
+                    let g = self.core()?.create_group(a.trim())?;
+                    self.open(field(&g, "uid").to_owned());
+                    done = "open".into();
+                }
+                "invite" => {
+                    let key = self.resolve(&a)?;
+                    self.core()?.invite(&self.active, &key)?;
+                    self.wake();
+                    done = "invited".into();
+                }
+                "accept" | "decline" => {
+                    let msg = self.core()?.respond_invitation(&a, kind == "accept")?;
+                    if kind == "accept" {
+                        self.open(field(&msg["group_invitation"], "uid").into());
+                        done = "open".into();
+                    }
+                    self.wake();
+                }
+                "rename-chat" => {
+                    self.core()?.rename_peer(&a, &b)?;
+                    done = "renamed-chat".into();
+                }
+                "delete-chat" => {
+                    ensure!(
+                        !a.is_empty() && a != SAVED_MESSAGES,
+                        "Нельзя удалить Избранное"
+                    );
+                    self.core()?.delete_chat(&a)?;
+                    done = "deleted-chat".into();
+                }
+                "rename-folder" => {
+                    let name = b.trim();
+                    self.save_prefs(|p| {
+                        ensure!(
+                            !name.is_empty()
+                                && name.chars().count() <= 32
+                                && !p
+                                    .folders
+                                    .iter()
+                                    .any(|f| f.name != a
+                                        && f.name.to_lowercase() == name.to_lowercase()),
+                            "Проверьте имя папки"
+                        );
+                        p.folders
+                            .iter_mut()
+                            .find(|f| f.name == a)
+                            .context("Папка не найдена")?
+                            .name = name.to_owned();
+                        Ok(())
+                    })?;
+                    done = "renamed-folder".into();
+                }
+                "rename" => {
+                    self.core()?.rename_peer(&self.active, &a)?;
+                    done = "renamed".into();
+                }
+                "delete" => {
+                    self.core()?.delete_chat(&self.active)?;
+                    self.open(String::new());
+                    done = "cleared-chat".into();
+                }
+                "retry" | "discard" => {
+                    let message = self.core()?.message(&a)?;
+                    ensure!(
+                        message["chat_id"] == self.active
+                            && !field(&message, "send_error").is_empty(),
+                        "Состояние сообщения изменилось"
+                    );
+                    if kind == "retry" {
+                        if self.active.contains(':') {
+                            self.resolve(&self.active)?;
+                        }
+                        self.core()?.retry(&a)?;
+                        self.wake();
+                    } else {
+                        self.core()?.delete_failed(&a)?;
+                    }
+                }
+                "chunks" | "copies" => {
+                    self.storage = crate::storage::Inventory::load(
+                        self.core()?,
+                        &self.root,
+                        kind == "copies",
+                    )?;
+                    done = "storage".into();
+                }
+                "select-storage" => {
+                    self.storage.toggle(&a)?;
+                    done = "storage".into();
+                }
+                "clear-storage" => {
+                    self.storage.clear(self.core()?, &self.root)?;
+                    self.storage = crate::storage::Inventory::load(
+                        self.core()?,
+                        &self.root,
+                        self.storage.copies,
+                    )?;
+                    done = "storage".into();
+                }
+                "ttl" => {
+                    self.core()?.save_config(&json!({"chunk_ttl":a}))?;
+                }
+                // A manual refresh requests a new snapshot without a network wakeup.
+                "downloads-refresh" => {}
+                "downloads-poll" => done = kind,
+                "download-export" => {
+                    let files = self.core()?.file_downloads()?;
+                    let file = list(&files)
+                        .iter()
+                        .find(|f| {
+                            f["file_id"] == a && matches!(field(f, "status"), "ready" | "completed")
+                        })
+                        .context("Файл ещё не готов к сохранению")?;
+                    let path = self
+                        .export(file)
+                        .context("Не удалось проверить и сохранить файл")?;
+                    crate::platform::share(&path)?;
+                    done = "exported".into();
+                }
+                "download-retry" => {
+                    self.core()?
+                        .retry_download(&a)
+                        .context("Не удалось возобновить загрузку")?;
+                    self.wake();
+                }
+                "download-cancel" => {
+                    self.core()?
+                        .cancel_download(&a)
+                        .context("Не удалось остановить загрузку")?;
+                }
+                "callback" => {
+                    let mut fields = b.splitn(4, ',');
+                    let row = fields.next().context("Неверная кнопка")?.parse()?;
+                    let column = fields.next().context("Неверная кнопка")?.parse()?;
+                    let revision = fields.next().context("Отсутствует версия")?.parse()?;
+                    let version = fields.next().context("Отсутствует версия")?;
+                    self.core()?
+                        .send_callback_at_revision(&a, row, column, revision, version)
+                        .context("Не удалось отправить команду. Проверьте актуальность кнопки")?;
+                    self.wake();
+                    done = "callback-sent".into();
+                }
+                "forward" => {
+                    if b.contains(':') {
+                        self.resolve(&b)?;
+                    }
+                    let original = self.core()?.message(&a)?;
+                    ensure!(
+                        original["group_invitation"].is_null() && original["hidden"] != true,
+                        "Это сообщение нельзя переслать"
+                    );
+                    let mut files = vec![];
+                    for f in list(&original["files"]) {
+                        files.push(self.export(f)?);
+                    }
+                    let text = crate::model::forward_text(
+                        field(&original, "from")
+                            .split(':')
+                            .next()
+                            .unwrap_or_default(),
+                        field(&original, "text"),
+                    );
+                    self.core()?
+                        .send_json(&json!({"chat_id":b,"text":text,"files":files}))?;
+                    self.wake();
+                    done = "forwarded".into();
+                }
+                "file-info" | "file-cancel" | "file-retry" | "export" => {
+                    let mut details = self.attachment_details(&a, &b)?;
+                    let status = field(&details, "status");
+                    match kind.as_str() {
+                        "file-cancel" => {
+                            ensure!(status == "downloading", "Загрузка уже завершена");
+                            self.core()?.cancel_download(&b)?;
+                            details = self.attachment_details(&a, &b)?;
+                        }
+                        "file-retry" => {
+                            ensure!(
+                                matches!(status, "cancelled" | "stopped" | "expired" | "failed"),
+                                "Повторная загрузка недоступна"
+                            );
+                            self.core()?.retry_download(&b)?;
+                            self.wake();
+                            details = self.attachment_details(&a, &b)?;
+                        }
+                        "export" => {
+                            ensure!(status == "ready", "Файл ещё не готов");
+                            let path = self
+                                .export(&details)
+                                .context("Не удалось проверить и сохранить файл")?;
+                            crate::platform::share(&path)?;
+                            return Ok("file-exported".into());
+                        }
+                        _ => {}
+                    }
+                    self.attachment = Some(details);
+                    done = "file-info".into();
+                }
+                "dark" | "theme" | "accent" | "colorful" | "previews" | "send-enter" => {
+                    self.device.change(&self.base, &kind, &a)?;
+                }
+                #[cfg(target_os = "android")]
+                "alert-settings" => crate::android::alert_settings()?,
+                "login" => {
+                    let name = a.trim();
+                    ensure!(
+                        !name.is_empty()
+                            && name.chars().count() <= 64
+                            && !name.contains(':')
+                            && !name.chars().any(char::is_control),
+                        "Укажите имя до 64 символов без двоеточия"
+                    );
+                    ensure!(self.network.is_none(), "Отключите сеть перед сменой логина");
+                    ensure!(
+                        self.catalog.profiles.is_empty(),
+                        "Невозможно изменить логин связанного профиля"
+                    );
+                    self.core()?
+                        .save_config(&json!({"username":name}))
+                        .context("Логин можно изменить до появления истории и групп")?;
+                    done = "login".into();
+                }
+                "notify" => {
+                    self.save_prefs(|p| {
+                        p.notifications = !p.notifications;
+                        Ok(())
+                    })?;
+                    if self.prefs.notifications {
+                        crate::platform::request_notifications();
+                    }
+                }
+                "new-folder" => {
+                    self.save_prefs(|p| {
+                        let name = a.trim();
+                        ensure!(
+                            !name.is_empty()
+                                && name.chars().count() <= 32
+                                && !p
+                                    .folders
+                                    .iter()
+                                    .any(|f| f.name.to_lowercase() == name.to_lowercase()),
+                            "Проверьте имя папки"
+                        );
+                        p.folders.push(Folder {
+                            name: name.to_owned(),
+                            chat_ids: if b.is_empty() { vec![] } else { vec![b] },
+                            ..Default::default()
+                        });
+                        Ok(())
+                    })?;
+                    done = "folder".into();
+                }
+                "move-folder" => self.save_prefs(|p| {
+                    let index = p
+                        .folders
+                        .iter()
+                        .position(|f| f.name == a)
+                        .context("Папка не найдена")?;
+                    let target = if b == "up" {
+                        index.saturating_sub(1)
+                    } else {
+                        (index + 1).min(p.folders.len() - 1)
+                    };
+                    p.folders.swap(index, target);
+                    Ok(())
+                })?,
+                "remove-folder" => self.save_prefs(|p| {
+                    p.folders.retain(|f| f.name != a);
+                    Ok(())
+                })?,
+                "folder-chat" => self.save_prefs(|p| {
+                    let folder = p
+                        .folders
+                        .iter_mut()
+                        .find(|f| f.name == a)
+                        .context("Папка не найдена")?;
+                    ensure!(
+                        folder.custom(),
+                        "Состав этой папки определяется автоматически"
+                    );
+                    if folder.chat_ids.contains(&b) {
+                        folder.chat_ids.retain(|k| k != &b)
+                    } else {
+                        folder.chat_ids.push(b)
+                    }
+                    Ok(())
+                })?,
+                _ => bail!("Неизвестное действие"),
+            },
+        }
+        Ok(done)
+    }
+
+    // A filename or picker path from the UI is never an export source.
+    // Re-check the active chat and the exact message/file pair for every action.
+    fn attachment_details(&self, message_id: &str, file_id: &str) -> Result<Value> {
+        let core = self.core()?;
+        let msg = core.message(message_id)?;
+        ensure!(
+            !self.active.is_empty()
+                && msg["chat_id"] == self.active
+                && msg["hidden"] != true
+                && !file_id.is_empty(),
+            "Вложение недоступно"
+        );
+        let file = list(&msg["files"])
+            .iter()
+            .find(|f| f["file_id"] == file_id)
+            .context("Вложение не найдено в сообщении")?;
+        let files = core.file_downloads()?;
+        let entry = list(&files).iter().find(|f| f["file_id"] == file_id);
+        if let Some(record) = entry {
+            ensure!(
+                record["author_key"] == msg["author_key"]
+                    && record["total_chunks"] == file["total_chunks"],
+                "Данные вложения не совпадают"
+            );
+        }
+        let total = file["total_chunks"].as_u64().unwrap_or_default();
+        let received = core.stored_chunk_count(file_id)?;
+        let status = if total > 0 && core.has_file(file_id, total.try_into()?)? {
+            "ready"
+        } else if field(file, "file_path").is_empty() {
+            entry
+                .map(|f| field(f, "status"))
+                .filter(|s| !matches!(*s, "completed" | "ready"))
+                .unwrap_or("unavailable")
+        } else {
+            "unavailable"
+        };
+        Ok(
+            json!({"message_id":message_id,"file_id":file_id,"filename":file["filename"],
+            "received_chunks":received,"total_chunks":total,"status":status}),
+        )
+    }
+
+    fn export(&self, f: &Value) -> Result<PathBuf> {
+        let id = field(f, "file_id");
+        let data = self.core()?.file_content(id)?;
+        let name = field(f, "filename")
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|s| !matches!(*s, "" | "." | "..") && !s.chars().any(char::is_control))
+            .unwrap_or("attachment");
+        let folder = crate::storage::copies_dir(&self.root)?.join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&folder)?;
+        let dest = folder.join(name);
+        settings::save(&dest, data)?;
+        Ok(dest)
+    }
+
+    fn snapshot(&mut self, done: String) -> Result<Snapshot> {
+        let Some(core) = &self.account else {
+            return Ok(Snapshot {
+                connection: self.connection.clone(),
+                done,
+                ..Default::default()
+            });
+        };
+        if done == "downloads-poll" {
+            // Progress ticks query only attachment counters. On error the UI
+            // keeps the last successful list and offers a manual retry.
+            return Ok(Snapshot {
+                catalog: self.catalog.clone(),
+                downloads: core.file_downloads().unwrap_or(Value::Null),
+                done,
+                ..Default::default()
+            });
+        }
+        let mut items = Vec::new();
+        let mut cursor = None;
+        let mut more = false;
+        if !self.active.is_empty() {
+            // Keep the first visible record when a refresh adds newer messages.
+            // If it was removed, fall back to the requested window size.
+            let keep_start = !self.focused
+                && !self.oldest.is_empty()
+                && done != "older"
+                && core.message(&self.oldest)?["chat_id"] == self.active;
+            loop {
+                let limit = self
+                    .history_len
+                    .saturating_sub(items.len())
+                    .clamp(HISTORY_PAGE, 500);
+                let page = core.history(&self.active, limit, cursor.as_ref())?;
+                let slice = list(&page["messages"]);
+                let anchor = keep_start
+                    .then(|| slice.iter().position(|m| m["msg_id"] == self.oldest))
+                    .flatten();
+                let n = anchor.map_or_else(
+                    || {
+                        if keep_start {
+                            slice.len()
+                        } else {
+                            slice.len().min(self.history_len - items.len())
+                        }
+                    },
+                    |index| index + 1,
+                );
+                items.extend_from_slice(&slice[..n]);
+                cursor = page["next_cursor"].as_str().map(|s| json!(s));
+                more = n < slice.len() || cursor.is_some();
+                if cursor.is_none()
+                    || anchor.is_some()
+                    || (!keep_start && items.len() >= self.history_len)
+                {
+                    break;
+                }
+            }
+            items.reverse();
+        }
+        let me = core.me()?;
+        let ttl = field(&core.config()?, "chunk_ttl").to_owned();
+        let invites = core.invitations()?;
+        let downloads = core.file_downloads()?;
+        let mut chats = core.chats()?;
+        if self.focused && !items.is_empty() {
+            let read: Vec<_> = items
+                .iter()
+                .map(|m| field(m, "msg_id").to_owned())
+                .collect();
+            core.ack_notifications(&read)?;
+            // At the live end all loaded rows have now been acknowledged.
+            // Release the scrolled history and its backing allocation together.
+            if items.len() > HISTORY_PAGE {
+                items = items.split_off(items.len() - HISTORY_PAGE);
+                more = true;
+            }
+            if let Some(row) = chats
+                .as_array_mut()
+                .and_then(|rows| rows.iter_mut().find(|row| row["chat_id"] == self.active))
+            {
+                row["unread"] = json!(core.unread_count(&self.active)?);
+            }
+        }
+        self.history_len = items.len().max(HISTORY_PAGE);
+        self.oldest = items
+            .first()
+            .map(|m| field(m, "msg_id").to_owned())
+            .unwrap_or_default();
+        if self.prefs.notifications {
+            let pending = core.notifications()?;
+            self.announced
+                .retain(|id| list(&pending).iter().any(|m| m["msg_id"] == *id));
+            for msg in list(&pending) {
+                let id = field(msg, "msg_id");
+                if self.announced.contains(id)
+                    || self.prefs.previous_alerts.contains(id)
+                    || msg["hidden"] == true
+                {
+                    continue;
+                }
+                let chat = field(msg, "chat_id");
+                let from = field(msg, "from").split(':').next().unwrap_or_default();
+                let title = match list(&chats).iter().find(|row| row["chat_id"] == chat) {
+                    Some(row) if row["kind"] == "group" => {
+                        format!("{} · {from}", field(row, "name"))
+                    }
+                    Some(row) if !field(row, "name").is_empty() => field(row, "name").into(),
+                    _ => from.to_owned(),
+                };
+                let preview = settings::notification_body(msg, self.device.previews);
+                if crate::platform::notify(&title, chat, &preview) {
+                    self.announced.insert(id.to_owned());
+                }
+            }
+        }
+        let code = if done == "offer" {
+            std::mem::take(&mut self.offer)
+        } else {
+            String::new()
+        };
+        Ok(Snapshot {
+            catalog: self.catalog.clone(),
+            code,
+            me,
+            status: self
+                .network
+                .as_ref()
+                .map(Network::status)
+                .unwrap_or(Value::Null),
+            active: self.active.clone(),
+            items,
+            more,
+            prefs: self.prefs.clone(),
+            device: self.device.clone(),
+            storage: (done == "storage").then(|| self.storage.clone()),
+            connection: self.connection.clone(),
+            ttl,
+            chats,
+            invites,
+            downloads,
+            attachment: self.attachment.take(),
+            done,
+        })
+    }
+}
+
+pub fn start(
+    root: PathBuf,
+    notify: impl Fn(Option<Snapshot>, Option<String>) + Send + 'static,
+) -> mpsc::Sender<Command> {
+    let (tx, rx) = mpsc::channel();
+    let mut client = Client::new(root, tx.clone());
+    tx.send(Command::Boot).unwrap();
+    std::thread::Builder::new()
+        .name("huginn-client".into())
+        .spawn(move || {
+            let mut backlog = VecDeque::new();
+            while let Some(cmd) = backlog.pop_front().or_else(|| rx.recv().ok()) {
+                if matches!(cmd, Command::End) {
+                    break;
+                }
+                // A failed import must never fall back to onboarding, which
+                // could create another account and mask the old one.
+                if client.profile_failed && !matches!(cmd, Command::Boot) {
+                    continue;
+                }
+                if matches!(cmd, Command::Refresh) {
+                    while let Ok(next) = rx.try_recv() {
+                        if !matches!(next, Command::Refresh) {
+                            backlog.push_back(next);
+                            break;
+                        }
+                    }
+                }
+                let before = (
+                    client.active.clone(),
+                    client.history_len,
+                    client.oldest.clone(),
+                    client.catalog.active.clone(),
+                );
+                let (done, error) = match client.apply(cmd) {
+                    Ok(done) => (done, None),
+                    Err(e) => (String::new(), Some(format!("{e:#}"))),
+                };
+                if client.profile_failed {
+                    notify(None, error);
+                    continue;
+                }
+                match client.snapshot(done) {
+                    Ok(view) => notify(Some(view), error),
+                    Err(e) => {
+                        if client.catalog.active == before.3 {
+                            client.active = before.0;
+                            client.history_len = before.1;
+                            client.oldest = before.2;
+                        }
+                        notify(None, Some(format!("{e:#}")));
+                    }
+                }
+            }
+            client.disconnect();
+        })
+        .expect("client thread");
+    tx
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    #[test]
+    fn refresh_retains_scrolled_page_and_acknowledges_only_visible_history() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (tx, _) = mpsc::channel();
+        let mut client = Client::new(root.path().to_owned(), tx);
+        client.apply(Command::Create("reader".into()))?;
+        let peer = Core::open(":memory:", "sender")?;
+        let me = peer.me()?;
+        let key = field(&me, "peer_key");
+        let core = client.account.as_ref().unwrap().clone();
+        let append = |i: usize| {
+            core.receive(&json!({
+                "msg_id":format!("id-{i:04}"),"author_key":key,"text":i.to_string(),
+                "timestamp":"2026-03-11T09:10:11.456789Z"
+            }))
+        };
+        for i in 0..140 {
+            append(i)?;
+        }
+        client.apply(Command::Open(key.into()))?;
+        client.apply(Command::Focus(true))?;
+        let initial = client.snapshot("open".into())?;
+        assert_eq!(initial.items.len(), 64);
+        assert!(initial.more);
+        assert_eq!(core.unread_count(key)?, 76);
+        client.apply(Command::Focus(false))?;
+        client.apply(Command::Older)?;
+        let older = client.snapshot("older".into())?;
+        assert_eq!(older.items.len(), 128);
+        assert_eq!(older.items[0]["text"], "12");
+        append(140)?;
+        let next = client.snapshot(String::new())?;
+        assert_eq!(next.items.len(), 129);
+        assert_eq!(next.items.first(), older.items.first());
+        assert_eq!(next.items[128]["text"], "140");
+        assert_eq!(core.unread_count(key)?, 77);
+        client.apply(Command::Older)?;
+        let all = client.snapshot("older".into())?;
+        assert_eq!(all.items.len(), 141);
+        assert!(!all.more);
+        client.apply(Command::Focus(true))?;
+        let tail = client.snapshot(String::new())?;
+        assert_eq!(core.unread_count(key)?, 0);
+        assert_eq!(tail.items, all.items[77..]);
+        assert!(tail.more);
+        assert_eq!(client.history_len, HISTORY_PAGE);
+        assert_eq!(client.oldest, "id-0077");
+        client.apply(Command::Focus(false))?;
+        client.apply(Command::Older)?;
+        let reopened = client.snapshot("older".into())?;
+        assert_eq!(reopened.items, all.items[13..]);
+        assert!(reopened.more);
+        client.apply(Command::Older)?;
+        let full = client.snapshot("older".into())?;
+        assert_eq!(full.items, all.items);
+        assert!(!full.more);
+        Ok(())
+    }
+
+    #[test]
+    fn older_before_visibility_keeps_page_and_only_acks_loaded_rows_on_return() -> Result<()> {
+        let (tx, _) = mpsc::channel();
+        let mut client = Client::new(PathBuf::new(), tx);
+        let core = Arc::new(Core::open(":memory:", "reader")?);
+        client.account = Some(core.clone());
+        let me = Core::open(":memory:", "sender")?.me()?;
+        let key = field(&me, "peer_key");
+        for i in 0..150 {
+            core.receive(&json!({
+                "msg_id":format!("id-{i:04}"),"author_key":key,"text":i.to_string(),
+                "timestamp":"2026-03-11T09:10:11.456789Z"
+            }))?;
+        }
+        client.apply(Command::Open(key.into()))?;
+        client.apply(Command::Focus(true))?;
+        client.snapshot("open".into())?;
+        let done = client.apply(Command::Older)?;
+        let page = client.snapshot(done)?;
+        assert_eq!(page.items.len(), 128);
+        assert_eq!(core.unread_count(key)?, 86);
+        client.apply(Command::Focus(false))?;
+        assert_eq!(client.snapshot(String::new())?.items, page.items);
+        client.apply(Command::Focus(true))?;
+        let tail = client.snapshot(String::new())?;
+        assert_eq!(tail.items, page.items[64..]);
+        assert!(tail.more);
+        assert_eq!(core.unread_count(key)?, 22);
+        assert_eq!(client.snapshot(String::new())?.items, tail.items);
+        Ok(())
+    }
+}

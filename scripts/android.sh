@@ -44,7 +44,15 @@ for triple in "${targets[@]}"; do
     fi
     "$LLVM_BIN/llvm-strip" --strip-unneeded "$work/lib/$abi/"*.so
     "$LLVM_BIN/llvm-readelf" --dyn-syms -W "$work/lib/$abi/libhuginn_mobile.so" > "$work/symbols"
-    for symbol in ANativeActivity_onCreate Java_com_huginn_rustclient_HuginnActivity_picked Java_com_huginn_rustclient_HuginnActivity_goBack Java_com_huginn_rustclient_HuginnActivity_scanned Java_com_huginn_rustclient_QrActivity_decode Java_com_huginn_rustclient_HuginnActivity_openChat Java_com_huginn_rustclient_HuginnActivity_openUpdates; do
+    for symbol in ANativeActivity_onCreate \
+            Java_com_huginn_rustclient_HuginnApplication_initialize \
+            Java_com_huginn_rustclient_NetworkService_ensureClient \
+            Java_com_huginn_rustclient_HuginnActivity_picked \
+            Java_com_huginn_rustclient_HuginnActivity_goBack \
+            Java_com_huginn_rustclient_HuginnActivity_scanned \
+            Java_com_huginn_rustclient_QrActivity_decode \
+            Java_com_huginn_rustclient_HuginnActivity_openChat \
+            Java_com_huginn_rustclient_HuginnActivity_openUpdates; do
         grep -q "$symbol" "$work/symbols"
     done
 done

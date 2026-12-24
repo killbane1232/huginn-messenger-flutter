@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
+use std::thread::ThreadId;
 
 const HISTORY_PAGE: usize = 64;
 
@@ -22,6 +23,10 @@ pub fn list(value: &Value) -> &[Value] {
 #[derive(Debug)]
 pub enum Command {
     Boot,
+    #[cfg(any(target_os = "android", test))]
+    Attach(ThreadId),
+    #[cfg(any(target_os = "android", test))]
+    Detach,
     Create(String),
     Connect(Connection),
     Disconnect,
@@ -42,6 +47,7 @@ pub enum Command {
     },
     Sticker(settings::StickerChange),
     Action(String, String, String),
+    #[cfg(not(target_os = "android"))]
     End,
 }
 
@@ -68,6 +74,7 @@ pub struct Snapshot {
 
 pub struct Client {
     base: PathBuf,
+    window: Option<ThreadId>,
     profile_failed: bool,
     catalog: Catalog,
     offer: String,
@@ -91,6 +98,7 @@ impl Client {
     fn new(root: PathBuf, tx: mpsc::Sender<Command>) -> Self {
         Self {
             base: root.clone(),
+            window: Some(std::thread::current().id()),
             profile_failed: false,
             catalog: Catalog::default(),
             offer: String::new(),
@@ -120,6 +128,7 @@ impl Client {
         let db = self.root.join("huginn.db");
         self.account = Some(Arc::new(Core::open(db, login)?.with_manual_downloads()));
         self.connection = settings::read(&self.root.join("rns/connection.json"))?;
+        self.load_alerts();
         Ok(())
     }
     fn switch(&mut self, catalog: Catalog) -> Result<()> {
@@ -130,25 +139,33 @@ impl Client {
         let prefs = settings::read(&path.join("preferences.json"))?.unwrap_or_default();
         let connection: Option<Connection> = settings::read(&path.join("rns/connection.json"))?;
         catalog.save(&self.base)?;
-        self.disconnect();
-        self.announced.clear();
+        self.stop_transport();
         self.storage = crate::storage::Inventory::default();
         self.root = path;
+        self.load_alerts();
         self.catalog = catalog;
         self.account = Some(account);
         self.prefs = prefs;
         self.connection = connection.clone();
         self.open(String::new());
         if let Some(c) = connection {
-            self.connect(c)?
+            if let Err(e) = self.connect(c) {
+                self.disconnect();
+                return Err(e);
+            }
+        } else {
+            self.disconnect();
         }
         Ok(())
     }
-    fn disconnect(&mut self) {
+    fn stop_transport(&mut self) {
         self.offer.clear();
         if let Some(net) = self.network.take() {
             net.stop();
         }
+    }
+    fn disconnect(&mut self) {
+        self.stop_transport();
         crate::platform::network(false, false);
     }
     fn connect(&mut self, c: Connection) -> Result<()> {
@@ -156,8 +173,10 @@ impl Client {
         let root = self.root.join("rns");
         let path = root.join("config");
         let core = self.account.as_ref().context("Нет профиля")?.clone();
-        self.disconnect();
         settings::save(&path, config)?;
+        // A sticky service may already be running while we reopen a profile.
+        // Stopping it here would cancel the very restart that invoked us.
+        self.stop_transport();
         crate::platform::network(true, c.auto());
         let res = (|| -> Result<_> {
             let network = Network::start(core.clone(), &path, &c.destination)?;
@@ -236,6 +255,21 @@ impl Client {
             "ready".into()
         };
         match cmd {
+            #[cfg(any(target_os = "android", test))]
+            Command::Attach(window) => {
+                self.window = Some(window);
+                done = "boot".into();
+            }
+            #[cfg(any(target_os = "android", test))]
+            Command::Detach => {
+                self.window = None;
+                self.focused = false;
+                self.open(String::new());
+                if let Some(net) = &self.network {
+                    net.cancel_pairing();
+                }
+                self.offer.clear();
+            }
             Command::Boot => {
                 self.profile_failed = true;
                 #[cfg(any(
@@ -299,12 +333,16 @@ impl Client {
                 done = "connected".into();
             }
             Command::Disconnect => {
-                self.disconnect();
+                // Persist the user's choice before waiting for network threads
+                // to join. A process restart must not reconnect in that gap.
                 let path = self.root.join("rns/connection.json");
-                if path.exists() {
-                    std::fs::remove_file(path)?;
+                if let Err(error) = std::fs::remove_file(path) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        return Err(error.into());
+                    }
                 }
                 self.connection = None;
+                self.disconnect();
                 if let Some(core) = &self.account {
                     core.save_config(&json!({"muninn":"","rns_config":""}))?;
                 }
@@ -316,7 +354,9 @@ impl Client {
                     self.wake()
                 }
             }
-            Command::Refresh | Command::End => {}
+            Command::Refresh => {}
+            #[cfg(not(target_os = "android"))]
+            Command::End => {}
             Command::Open(key) => {
                 self.open(key);
                 done = "open".into();
@@ -818,8 +858,80 @@ impl Client {
         Ok(dest)
     }
 
-    fn snapshot(&mut self, done: String) -> Result<Snapshot> {
+    fn load_alerts(&mut self) {
+        self.announced.clear();
+        if cfg!(target_os = "android") {
+            self.announced = settings::read(&self.root.join("announced.json"))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+        }
+    }
+
+    // A background refresh needs neither history nor a Slint event loop.
+    // Resolve display names lazily, only when we have something new to show.
+    fn announce(&mut self, chats: Option<&Value>) -> Result<()> {
+        if !self.prefs.notifications {
+            return Ok(());
+        }
         let Some(core) = &self.account else {
+            return Ok(());
+        };
+        let pending = core.notifications()?;
+        let ids: HashSet<_> = list(&pending).iter().map(|m| field(m, "msg_id")).collect();
+        let old_len = self.announced.len();
+        self.announced.retain(|id| ids.contains(id.as_str()));
+        let mut changed = self.announced.len() != old_len;
+        let mut inbox = None;
+        for msg in list(&pending) {
+            let id = field(msg, "msg_id");
+            if self.announced.contains(id)
+                || self.prefs.previous_alerts.contains(id)
+                || msg["hidden"] == true
+            {
+                continue;
+            }
+            let rows = match chats.or(inbox.as_ref()) {
+                Some(rows) => rows,
+                None => inbox.insert(core.chats()?),
+            };
+            let chat = field(msg, "chat_id");
+            let from = field(msg, "from").split(':').next().unwrap_or_default();
+            let title = match list(rows).iter().find(|row| row["chat_id"] == chat) {
+                Some(row) if row["kind"] == "group" => {
+                    format!("{} · {from}", field(row, "name"))
+                }
+                Some(row) if !field(row, "name").is_empty() => field(row, "name").into(),
+                _ => from.to_owned(),
+            };
+            let preview = settings::notification_body(msg, self.device.previews);
+            #[cfg(target_os = "android")]
+            let chat = &self.catalog.notification_route(chat);
+            if crate::platform::notify(&title, chat, &preview) {
+                self.announced.insert(id.to_owned());
+                changed = true;
+            }
+        }
+        if changed && cfg!(target_os = "android") {
+            // A sticky restart must not replay alerts for unread messages.
+            // Failure to cache the IDs must not block chat or profile access.
+            let _ = settings::save(
+                &self.root.join("announced.json"),
+                serde_json::to_vec(&self.announced)?,
+            );
+        }
+        Ok(())
+    }
+
+    fn visible(&self) -> bool {
+        #[cfg(target_os = "android")]
+        return self.window.is_some_and(crate::android::resumed);
+        #[cfg(not(target_os = "android"))]
+        self.window.is_some()
+    }
+
+    fn snapshot(&mut self, done: String) -> Result<Snapshot> {
+        let Some(core) = self.account.clone() else {
             return Ok(Snapshot {
                 connection: self.connection.clone(),
                 done,
@@ -883,7 +995,7 @@ impl Client {
         let invites = core.invitations()?;
         let downloads = core.file_downloads()?;
         let mut chats = core.chats()?;
-        if self.focused && !items.is_empty() {
+        if self.focused && self.visible() && !items.is_empty() {
             let read: Vec<_> = items
                 .iter()
                 .map(|m| field(m, "msg_id").to_owned())
@@ -907,33 +1019,7 @@ impl Client {
             .first()
             .map(|m| field(m, "msg_id").to_owned())
             .unwrap_or_default();
-        if self.prefs.notifications {
-            let pending = core.notifications()?;
-            self.announced
-                .retain(|id| list(&pending).iter().any(|m| m["msg_id"] == *id));
-            for msg in list(&pending) {
-                let id = field(msg, "msg_id");
-                if self.announced.contains(id)
-                    || self.prefs.previous_alerts.contains(id)
-                    || msg["hidden"] == true
-                {
-                    continue;
-                }
-                let chat = field(msg, "chat_id");
-                let from = field(msg, "from").split(':').next().unwrap_or_default();
-                let title = match list(&chats).iter().find(|row| row["chat_id"] == chat) {
-                    Some(row) if row["kind"] == "group" => {
-                        format!("{} · {from}", field(row, "name"))
-                    }
-                    Some(row) if !field(row, "name").is_empty() => field(row, "name").into(),
-                    _ => from.to_owned(),
-                };
-                let preview = settings::notification_body(msg, self.device.previews);
-                if crate::platform::notify(&title, chat, &preview) {
-                    self.announced.insert(id.to_owned());
-                }
-            }
-        }
+        self.announce(Some(&chats))?;
         let code = if done == "offer" {
             std::mem::take(&mut self.offer)
         } else {
@@ -965,24 +1051,50 @@ impl Client {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn start(
     root: PathBuf,
     notify: impl Fn(Option<Snapshot>, Option<String>) + Send + 'static,
 ) -> mpsc::Sender<Command> {
+    spawn(root, Some(std::thread::current().id()), move |_, v, e| {
+        notify(v, e)
+    })
+}
+
+pub(super) fn spawn(
+    root: PathBuf,
+    window: Option<ThreadId>,
+    notify: impl Fn(ThreadId, Option<Snapshot>, Option<String>) + Send + 'static,
+) -> mpsc::Sender<Command> {
     let (tx, rx) = mpsc::channel();
     let mut client = Client::new(root, tx.clone());
+    client.window = window;
     tx.send(Command::Boot).unwrap();
     std::thread::Builder::new()
         .name("huginn-client".into())
         .spawn(move || {
             let mut backlog = VecDeque::new();
+            #[cfg(any(target_os = "android", test))]
+            let mut startup_error = None;
             while let Some(cmd) = backlog.pop_front().or_else(|| rx.recv().ok()) {
+                #[cfg(not(target_os = "android"))]
                 if matches!(cmd, Command::End) {
                     break;
                 }
+                let boot = matches!(cmd, Command::Boot);
+                let refresh = matches!(cmd, Command::Refresh | Command::Focus(_));
                 // A failed import must never fall back to onboarding, which
                 // could create another account and mask the old one.
-                if client.profile_failed && !matches!(cmd, Command::Boot) {
+                if client.profile_failed && !boot {
+                    #[cfg(any(target_os = "android", test))]
+                    match cmd {
+                        Command::Attach(window) => {
+                            client.window = Some(window);
+                            notify(window, None, startup_error.clone());
+                        }
+                        Command::Detach => client.window = None,
+                        _ => {}
+                    }
                     continue;
                 }
                 if matches!(cmd, Command::Refresh) {
@@ -1003,19 +1115,41 @@ pub fn start(
                     Ok(done) => (done, None),
                     Err(e) => (String::new(), Some(format!("{e:#}"))),
                 };
+                #[cfg(any(target_os = "android", test))]
+                let error = if boot {
+                    // The service can boot before there is an Activity to
+                    // display an import or connection error.
+                    startup_error = error.clone();
+                    if client.network.is_none() {
+                        crate::platform::network(false, false);
+                    }
+                    error
+                } else if done == "boot" {
+                    startup_error.take()
+                } else {
+                    error
+                };
+                let Some(window) = client.window.filter(|_| !refresh || client.visible()) else {
+                    if !client.profile_failed {
+                        if let Err(e) = client.announce(None) {
+                            eprintln!("Huginn: {e:#}");
+                        }
+                    }
+                    continue;
+                };
                 if client.profile_failed {
-                    notify(None, error);
+                    notify(window, None, error);
                     continue;
                 }
                 match client.snapshot(done) {
-                    Ok(view) => notify(Some(view), error),
+                    Ok(view) => notify(window, Some(view), error),
                     Err(e) => {
                         if client.catalog.active == before.3 {
                             client.active = before.0;
                             client.history_len = before.1;
                             client.oldest = before.2;
                         }
-                        notify(None, Some(format!("{e:#}")));
+                        notify(window, None, Some(format!("{e:#}")));
                     }
                 }
             }
@@ -1028,6 +1162,90 @@ pub fn start(
 #[cfg(test)]
 mod history_tests {
     use super::*;
+    #[test]
+    fn service_survives_window_recreation_without_reading_or_reopening() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("huginn.db");
+        let core = Core::open(&path, "reader")?;
+        let peer = Core::open(":memory:", "sender")?.me()?;
+        let key = field(&peer, "peer_key");
+        let (out, events) = mpsc::channel();
+        let tx = spawn(dir.path().into(), None, move |id, v, e| {
+            out.send((id, v, e)).unwrap()
+        });
+        let window = std::cell::Cell::new(std::thread::current().id());
+        let next = || {
+            let (id, view, error) = events
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            assert_eq!(id, window.get());
+            assert_eq!(error, None);
+            view.unwrap()
+        };
+        tx.send(Command::Refresh)?;
+        tx.send(Command::Attach(window.get()))?;
+        assert_eq!(next().done, "boot");
+        tx.send(Command::Open(key.into()))?;
+        assert_eq!(next().done, "open");
+        tx.send(Command::Focus(true))?;
+        assert_eq!(next().active, key);
+        tx.send(Command::Detach)?;
+        core.receive(
+            &json!({"msg_id":"background","author_key":key,"text":"hello",
+            "timestamp":"2026-03-11T09:10:11.456789Z"}),
+        )?;
+        // A second Boot would fail on this deliberately invalid profile list.
+        std::fs::write(dir.path().join("profiles.json"), "invalid")?;
+        tx.send(Command::Refresh)?;
+        window.set(
+            std::thread::spawn(|| std::thread::current().id())
+                .join()
+                .unwrap(),
+        );
+        tx.send(Command::Attach(window.get()))?;
+        let reopened = next();
+        assert_eq!(reopened.done, "boot");
+        assert!(reopened.active.is_empty());
+        assert_eq!(core.unread_count(key)?, 1);
+        tx.send(Command::Open(key.into()))?;
+        assert_eq!(next().items.len(), 1);
+        assert_eq!(core.unread_count(key)?, 1);
+        tx.send(Command::Focus(true))?;
+        assert_eq!(next().active, key);
+        assert_eq!(core.unread_count(key)?, 0);
+        tx.send(Command::End)?;
+        Ok(())
+    }
+
+    #[test]
+    fn background_boot_failure_reaches_each_new_window_and_can_be_retried() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("profiles.json");
+        std::fs::write(&path, "invalid")?;
+        let (out, events) = mpsc::channel();
+        let tx = spawn(dir.path().into(), None, move |_, v, e| {
+            out.send((v, e)).unwrap()
+        });
+        let next = || {
+            events
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+        };
+        for _ in 0..2 {
+            tx.send(Command::Detach)?;
+            tx.send(Command::Attach(std::thread::current().id()))?;
+            let (view, error) = next();
+            assert!(view.is_none() && error.is_some());
+        }
+        std::fs::remove_file(path)?;
+        tx.send(Command::Boot)?;
+        let (view, error) = next();
+        assert_eq!(error, None);
+        assert_eq!(view.unwrap().done, "boot");
+        tx.send(Command::End)?;
+        Ok(())
+    }
+
     #[test]
     fn refresh_retains_scrolled_page_and_acknowledges_only_visible_history() -> Result<()> {
         let root = tempfile::tempdir()?;

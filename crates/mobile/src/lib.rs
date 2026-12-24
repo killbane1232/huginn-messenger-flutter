@@ -537,12 +537,13 @@ impl App {
         if self.ui.get_busy() || self.view.me.is_null() || self.ui.get_page() == "pairing" {
             return Ok(());
         }
-        if let Some(chat) = android::take_notification() {
-            if list(&self.view.chats)
+        if let Some(route) = android::take_notification() {
+            if let Some(chat) = list(&self.view.chats)
                 .iter()
-                .any(|row| row["chat_id"] == chat)
+                .map(|row| field(row, "chat_id"))
+                .find(|chat| self.view.catalog.notification_route(chat) == route)
             {
-                self.submit(Command::Open(chat))?;
+                self.submit(Command::Open(chat.to_owned()))?;
             }
         }
         Ok(())
@@ -982,6 +983,10 @@ fn foreground(active: bool) {
         let resumed = active && !app.foreground;
         app.foreground = active;
         app.focus();
+        #[cfg(target_os = "android")]
+        if active {
+            let _ = app.tx.send(Command::Refresh);
+        }
         if resumed {
             app.resume_updates();
         }
@@ -1023,17 +1028,25 @@ fn start(root: PathBuf) -> Result<()> {
     let ui = MainWindow::new()?;
     ui.on_event(|kind, a, b| on_ui(move |app| app.event(&kind, a.into(), b.into())));
     ui.on_back(|| on_ui(App::back));
+    #[cfg(not(target_os = "android"))]
     let tx = client::start(root.clone(), |view, error| {
         dispatch(move |app| {
             app.update(view, error);
             Ok(())
         })
     });
+    #[cfg(target_os = "android")]
+    let tx = android::client(root.clone()).clone();
     APP.set(Some(App::new(ui.clone_strong(), tx.clone(), root)));
+    #[cfg(target_os = "android")]
+    tx.send(Command::Attach(std::thread::current().id()))?;
     let _updates = updates::start(&ui);
     #[cfg(target_os = "ios")]
     ios::observe();
     let result = ui.run();
+    #[cfg(target_os = "android")]
+    let _ = tx.send(Command::Detach);
+    #[cfg(not(target_os = "android"))]
     let _ = tx.send(Command::End);
     APP.set(None);
     Ok(result?)

@@ -22,7 +22,8 @@ class ReleaseCompatibilityTests(unittest.TestCase):
         self.pem = '-----BEGIN CERTIFICATE-----\n' + base64.b64encode(self.certificate).decode() + '\n-----END CERTIFICATE-----\n'
 
     def verify_apk(self, package=None, certificates=None):
-        package = package or "package: name='com.example.huginn_messenger' versionCode='89'"
+        code = self.contract["android_previous_version_code"] + 1
+        package = package or f"package: name='com.example.huginn_messenger' versionCode='{code}'"
         certificates = self.pem if certificates is None else certificates
         with patch.object(compatibility, 'CONTRACT', self.contract), patch.object(compatibility, 'run', side_effect=[package, certificates]) as run, redirect_stdout(io.StringIO()):
             compatibility.android(Path('fixture.apk'), Path('/sdk'))
@@ -73,11 +74,13 @@ class ReleaseCompatibilityTests(unittest.TestCase):
 
     def test_rejects_isolated_application_id(self):
         with self.assertRaisesRegex(SystemExit, 'applicationId'):
-            self.verify_apk("package: name='com.example.huginn_messenger.rns' versionCode='89'")
+            code = self.contract["android_previous_version_code"] + 1
+            self.verify_apk(f"package: name='com.example.huginn_messenger.rns' versionCode='{code}'")
 
     def test_rejects_non_increasing_version_code(self):
         with self.assertRaisesRegex(SystemExit, 'versionCode'):
-            self.verify_apk("package: name='com.example.huginn_messenger' versionCode='88'")
+            code = self.contract["android_previous_version_code"]
+            self.verify_apk(f"package: name='com.example.huginn_messenger' versionCode='{code}'")
 
 
 if __name__ == '__main__':

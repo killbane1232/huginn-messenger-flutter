@@ -1,0 +1,7 @@
+Material Icons by Google LLC, 2022-09-07
+https://github.com/google/material-design-icons
+MaterialIcons-Regular.otf is distributed unchanged with MaterialIcons_LICENSE.txt.
+
+Roboto by Google, Regular, Medium and Bold.
+https://github.com/googlefonts/roboto
+The original font files are distributed with Roboto_LICENSE.txt.

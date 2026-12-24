@@ -1,108 +1,20 @@
-name: Tests
-
+name: Rust client
 on:
-  pull_request: {}
-  workflow_dispatch: {}
-
+  push:
+    branches: [rust]
+  pull_request:
 permissions:
   contents: read
-
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Test core submodule build workflow
-        run: python3 scripts/test_build_core.py
-
-      - name: Test release compatibility checks
-        run: python3 scripts/test_release_compatibility.py
-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: '3.47.6'
-          cache: true
-
-      - name: Install Flutter dependencies
-        run: flutter pub get
-
-      - name: Run Flutter tests
-        run: flutter test
-
-  apple:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: '3.47.6'
-          cache: true
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: src/huginn-messenger/go.mod
-          cache: false
-      - name: Check Apple toolchain
-        run: |
-          xcodebuild -version
-          if ! command -v pod >/dev/null; then
-            brew install cocoapods
-          fi
-      - name: Analyze, test and build macOS
-        run: scripts/build-apple.sh macos
-      - name: Test macOS Go FFI and SQLite
-        run: |
-          HUGINN_NATIVE_TESTS=1 \
-          HUGINN_LIBRARY_PATH="$PWD/macos/Frameworks/huginn_messenger.framework/huginn_messenger" \
-            flutter test test/muninn_native_test.dart test/muninn_connection_native_test.dart \
-              test/offline_recipient_native_test.dart test/inline_keyboard_native_test.dart \
-              test/file_storage_native_test.dart test/history_page_test.dart \
-              test/delivery_status_native_test.dart test/inbox_native_test.dart test/config_retry_test.dart
-      - name: Check out the pinned Muninn for the local RNS test
-        uses: actions/checkout@v4
-        with:
-          repository: killbane1232/muninn
-          ref: 452e86e4508f7e0512970abbb531670530050a15
-          path: build/muninn-source
           persist-credentials: false
-      - name: Connect over local RNS and reopen the same identity
-        run: |
-          go -C build/muninn-source build -mod=readonly -o "$RUNNER_TEMP/muninn-rns" .
-          go -C src/huginn-messenger build -mod=readonly -o "$RUNNER_TEMP/huginn-rns" .
-          HUGINN_RNS_CORE="$RUNNER_TEMP/huginn-rns" \
-          HUGINN_RNS_MUNINN="$RUNNER_TEMP/muninn-rns" \
-          HUGINN_LIBRARY_PATH="$PWD/macos/Frameworks/huginn_messenger.framework/huginn_messenger" \
-            flutter test test/rns_native_test.dart --plain-name 'Go RNS FFI connects'
-      - name: Verify upgrade from production v1.0.9
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          baseline_dir="$(mktemp -d)"
-          gh release download v1.0.9 --repo "$GITHUB_REPOSITORY" \
-            --pattern 'huginn-messenger-1.0.9-macos-universal.pkg' --dir "$baseline_dir"
-          pkgutil --expand-full "$baseline_dir"/*.pkg "$baseline_dir/expanded"
-          export HUGINN_UPGRADE_FIXTURE_DIR="$(mktemp -d)"
-          HUGINN_UPGRADE_PHASE=write \
-          HUGINN_LIBRARY_PATH="$baseline_dir/expanded/Payload/Applications/huginn_messenger.app/Contents/Frameworks/huginn_messenger.framework/huginn_messenger" \
-            flutter test test/production_upgrade_native_test.dart
-          HUGINN_UPGRADE_PHASE=read \
-          HUGINN_LIBRARY_PATH="$PWD/macos/Frameworks/huginn_messenger.framework/huginn_messenger" \
-            flutter test test/production_upgrade_native_test.dart
-      - name: Test native macOS startup and icons
-        run: |
-          flutter build macos --debug --target test/native_ui_host.dart
-          xcodebuild test -workspace macos/Runner.xcworkspace -scheme Runner \
-            -configuration Debug -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO \
-            FLUTTER_TARGET="$PWD/test/native_ui_host.dart"
-      - name: Archive Apple apps
-        run: |
-          ditto -c -k --sequesterRsrc --keepParent \
-            build/macos/Build/Products/Release/huginn_messenger.app huginn-macos.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: huginn-apple-apps
-          path: huginn-*.zip
+      - run: rustup component add clippy rustfmt
+      - run: python3 -m unittest discover -s scripts
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
+      - run: cargo test --locked --workspace -- --test-threads=1

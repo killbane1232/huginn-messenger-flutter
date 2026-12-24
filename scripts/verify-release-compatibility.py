@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail closed if a production artifact cannot update the v1.0.9 install."""
+"""Fail closed if a production artifact cannot update the previous production install."""
 import argparse
 import base64
 import hashlib

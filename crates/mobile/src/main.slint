@@ -1,0 +1,1653 @@
+import "../resources/MaterialIcons-Regular.otf";
+import "../resources/Roboto-Regular.ttf";
+import "../resources/Roboto-Medium.ttf";
+import "../resources/Roboto-Bold.ttf";
+import { ScrollView, ListView, Palette } from "std-widgets.slint";
+
+export struct Row { key: string, title: string, note: string, time: string, badge: string, glyph: string, group: bool, header: string, count: string, online: bool }
+export struct Choice { key: string, title: string, badge: string }
+export struct Bubble { revision: string, version: string, key: string, author: string, body: string, stamp: string, mine: bool, failed: bool, expired: bool,
+    quote: string, quote-author: string, forwarded: string, invitation: bool, editable: bool, files: [Choice], buttons: [[Choice]],
+    day: string, edited: bool, icon: string, status: string, styled: styled-text, masked: styled-text, spoiler: bool }
+export global Colors {
+    in-out property <color> accent: #2a9ef4;
+    in-out property <int> theme: 0;
+    out property <bool> dark: theme == 2 || (theme == 0 && (Palette.color-scheme == ColorScheme.dark
+        || (Palette.color-scheme == ColorScheme.unknown && Palette.background.red < 128)));
+    out property <color> bg: dark ? #101418 : #f8f9ff;
+    out property <color> surface: dark ? #1c2025 : #ffffff;
+    out property <color> panel: dark ? #191d22 : #f0f3f9;
+    out property <color> ink: dark ? #e1e2e8 : #181c20;
+    out property <color> muted: dark ? #c1c7ce : #41474e;
+    out property <color> rule: dark ? #41474e : #c1c7ce;
+    out property <color> purple: dark ? accent.mix(#ffffff,0.46) : accent.mix(#001932,0.60);
+    out property <color> wash: dark ? accent.mix(#00182c,0.30) : accent.mix(#ffffff,0.21);
+    out property <color> on-accent: dark ? #06243c : white;
+    out property <color> success: dark ? #81c784 : #2e7d32;
+    out property <color> red: dark ? #ffb4ab : #ba1a1a;
+}
+
+component Icon inherits Text {
+    font-family: "Material Icons";
+    font-size: 24px;
+    color: Colors.ink;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+component GlyphButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <color> tint: Colors.ink;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 48px; height: 48px; border-radius: 24px;
+    background: touch.pressed ? Colors.wash : transparent;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled {root.clicked();} }
+    Icon {text:root.glyph; color:root.tint; opacity:root.enabled ? 1 : 0.38;}
+    touch := TouchArea {enabled:root.enabled;clicked=>{root.clicked();}}
+}
+component Caption inherits Text {
+    font-size: 13px;
+    color: Colors.muted;
+    wrap: word-wrap;
+    vertical-alignment: center;
+}
+component Heading inherits Text {
+    color: Colors.ink;
+    font-weight: 700;
+    font-size: 23px;
+    overflow: elide;
+    vertical-alignment: center;
+}
+component Tap inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> outlined;
+    in property <string> glyph;
+    in property <bool> plain;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    in property <length> size: 15px;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled {root.clicked();} }
+    height: 44px;
+    min-width: 40px;
+    preferred-width: max(42px,t.preferred-width + (glyph == "" ? 30px : 58px));
+    border-radius: 22px;
+    border-width: outlined ? 1px : 0px;
+    border-color: Colors.rule;
+    opacity: !enabled ? 0.45 : hit.pressed ? 0.74 : 1;
+    background: primary ? Colors.purple : plain || outlined ? transparent : Colors.wash;
+    HorizontalLayout {
+        padding-left:8px; padding-right:8px; alignment:center;spacing:6px;
+        if root.glyph!="":Icon {text:root.glyph; font-size:20px; width:22px; color:root.primary ? Colors.on-accent : root.danger ? Colors.red : Colors.purple;}
+        t := Text {
+        text: root.label;
+        color: root.primary ? Colors.on-accent : root.danger ? Colors.red : Colors.purple;
+        font-weight: 600;
+        font-size: root.size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    }
+    hit := TouchArea { enabled: root.enabled; clicked => {root.clicked();} }
+}
+component Entry inherits Rectangle {
+    in-out property <string> value <=> edit.text;
+    in property <string> hint;
+    in property <bool> locked;
+    in property <bool> numeric;
+    callback accepted;
+    callback changed-text;
+    height: 48px;
+    min-width: 40px;
+    horizontal-stretch: 1;
+    border-radius: 14px;
+    background: Colors.surface;
+    border-color: edit.has-focus ? Colors.purple : Colors.rule;
+    border-width: 1px;
+    forward-focus: edit;
+    if edit.text == "": Text {
+        x: 14px; width: parent.width - 28px;
+        vertical-alignment: center; color: Colors.muted; font-size: 15px;
+        text: root.hint; overflow: elide;
+    }
+    edit := TextInput {
+        x: 14px; width: parent.width - 28px; height: parent.height;
+        single-line: true;
+        read-only: root.locked;
+        input-type: root.numeric ? InputType.number : InputType.text;
+        font-size: 16px;
+        color: Colors.ink;
+        vertical-alignment: center;
+        accessible-label: root.hint;
+        accepted => {root.accepted();}
+        edited => {root.changed-text();}
+    }
+}
+component Nav inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <string> action;
+    callback back;
+    callback more;
+    height: 60px;
+    background: Colors.bg;
+    HorizontalLayout {
+        padding-left: 6px; padding-right: 10px; spacing: 5px;
+        GlyphButton { glyph: "\u{e092}"; label: "Назад"; clicked => {root.back();} }
+        VerticalLayout {
+            alignment: center; horizontal-stretch: 1;
+            Heading { text: root.title; font-size: 19px; }
+            if root.note != "": Caption { text: root.note; overflow: elide; wrap: no-wrap; }
+        }
+        if root.action != "": Tap { label: root.action; plain: true; clicked => {root.more();} }
+    }
+}
+component ConnectionIndicator inherits Rectangle {
+    in property <bool> online;
+    in property <bool> offline;
+    in property <string> error;
+    private property <bool> problem: !online && (offline || error != "");
+    private property <color> tone: online ? Colors.success : problem ? Colors.red : Colors.dark ? #ffd54f : #a94800;
+    height:28px;
+    HorizontalLayout {
+        alignment:center;spacing:6px;padding-bottom:6px;
+        Icon {font-size:16px; color:root.tone; text:root.online ? "\u{ef5f}" : root.problem ? "\u{ef61}" : "\u{e62f}";}
+        Caption {color:root.tone; font-weight:500; text:root.online ? "Подключено к Muninn" : root.problem ? "Muninn: нет соединения" : "Подключение к Muninn…";}
+    }
+}
+component ChatRow inherits Rectangle {
+    in property <Row> item;
+    in property <bool> sectioned;
+    callback clicked;
+    callback menu;
+    private property <bool> held;
+    private property <bool> saved: item.key == "__saved_messages__";
+    private property <bool> section: sectioned && item.header != "";
+    height: section ? 109px : 72px;
+    if root.section: HorizontalLayout {
+        y:0px; height:37px; padding-left:16px; spacing:6px; alignment:start;
+        Icon {text:root.item.group ? "\u{e2eb}" : "\u{e486}";font-size:18px;color:Colors.purple;}
+        Text {text:root.item.header;font-weight:500;color:Colors.purple;font-size:14px;vertical-alignment:center;}
+        VerticalLayout {alignment:center; Rectangle {height:20px; width:max(24px, num.preferred-width + 14px);border-radius:10px;background:Colors.wash;
+            num := Text {color:Colors.purple;text:root.item.count;horizontal-alignment:center; vertical-alignment:center;font-size:12px;}}
+        }
+    }
+    Rectangle {
+        height:72px; y:parent.height - self.height;
+        background: hit.pressed ? Colors.wash : transparent; border-radius:24px;
+        accessible-role:button;accessible-label:root.item.title;accessible-action-default=>{root.clicked();}
+        HorizontalLayout {
+            padding-left:16px; padding-right:16px; spacing:15px;
+            VerticalLayout {width:40px;alignment:center;
+            Rectangle {
+                width:40px;height:40px;border-radius:20px;
+                background: root.item.group ? #3f51b5 : root.saved ? Colors.purple : root.item.online ? #43a047 : #94989f;
+                if root.item.group || root.saved: Icon {text:root.saved ? "\u{e0f1}" : "\u{e2eb}";color:root.saved ? Colors.on-accent : white;}
+                if !root.item.group && !root.saved: Text {text:root.item.glyph; horizontal-alignment:center;vertical-alignment:center;color:white;font-size:17px;font-weight:700;}
+                if root.item.online:Rectangle {x:27px;y:27px;width:14px;height:14px;border-radius:7px;background:#4caf50;border-color:Colors.bg;border-width:2px;}
+            }
+            }
+            VerticalLayout {
+                alignment:center;spacing:4px;horizontal-stretch:1;
+                Text {text:root.item.title;font-weight:500;font-size:16px;color:Colors.ink;overflow:elide;}
+                Text {text:root.item.note;font-size:14px;color:Colors.muted;overflow:elide;}
+            }
+            HorizontalLayout {spacing:6px;
+                if root.item.online: Caption {text:"в сети";color:Colors.success;wrap:no-wrap;}
+                if root.item.time != "" && root.item.group: Caption {text:root.item.time;wrap:no-wrap;}
+                if root.item.badge != "": VerticalLayout {alignment:center;Rectangle {
+                    background:Colors.purple;height:20px;width:max(20px,c.preferred-width + 10px);border-radius:10px;
+                    c := Text {text:root.item.badge;color:Colors.on-accent;font-size:12px;vertical-alignment:center;horizontal-alignment:center;}}
+                }
+                if root.item.group:Icon {text:"\u{e15f}";font-size:19px;color:Colors.muted;}
+            }
+        }
+        hit := TouchArea {
+            clicked => {if !root.held {root.clicked();}}
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    root.held=false;
+                    if e.button == PointerEventButton.right {root.held=true;root.menu();}
+                }
+            }
+        }
+        Timer {interval:500ms;running:hit.pressed && !root.held && abs(hit.mouse-x - hit.pressed-x)<10px && abs(hit.mouse-y - hit.pressed-y)<10px;
+            triggered=>{root.held=true;root.menu();}
+        }
+    }
+}
+component FolderTab inherits Rectangle {
+    in property <Choice> tab;
+    in property <bool> current;
+    in property <bool> rail;
+    callback choose;
+    private property <color> tint: current ? Colors.purple : Colors.muted;
+    private property <string> symbol:tab.key=="all"?"\u{f79d}":tab.key=="unread"?"\u{f8a6}":tab.key=="group"?"\u{f7c6}":tab.key=="personal"?"\u{f0071}":"\u{f77e}";
+    height:rail ? 72px : 42px;
+    width:rail ? 100px : min(236px,label.preferred-width + 51px + (tab.badge=="" ? 0px : 30px));
+    border-radius:rail ? 12px : 24px;
+    background:current || hit.pressed ? Colors.wash : transparent;
+    accessible-role:button;accessible-label:tab.title; accessible-action-default=>{root.choose();}
+    Icon {x:root.rail?0px:12px;y:root.rail?6px:0px;width:root.rail?parent.width:20px;height:root.rail?30px:parent.height; font-size:root.rail?26px:18px;text:root.symbol;color:root.tint;}
+    label := Text {x:root.rail?2px:38px; y:root.rail?36px:0px;
+        width:parent.width - self.x - (root.rail?2px:root.tab.badge!=""?42px:12px);height:parent.height - self.y;
+        text:root.tab.title;horizontal-alignment:center;vertical-alignment:center;color:root.tint;
+        font-size:root.rail ? 11px : 14px;font-weight:root.current?700:500;wrap:root.rail?word-wrap:no-wrap;overflow:elide;
+    }
+    if root.tab.badge!="":Rectangle {
+        x:parent.width - self.width - (root.rail?6px:9px);y:root.rail?4px:(parent.height - self.height)/2;
+        width:max(18px,badge-text.preferred-width + 9px);height:18px;border-radius:9px;
+        background:root.current?Colors.purple:Colors.rule.with-alpha(0.5);
+        badge-text:=Text {text:root.tab.badge;horizontal-alignment:center;vertical-alignment:center;color:root.current ? Colors.on-accent : Colors.ink;font-size:11px;font-weight:600;}
+    }
+    hit := TouchArea {clicked=>{root.choose();}}
+}
+component SearchBox inherits Rectangle {
+    in-out property <string> value <=> edit.text;
+    in property <bool> camera;
+    in property <string> hint:"Поиск чатов или ссылка на пир";
+    callback scan;
+    callback filter;
+    callback accept;
+    height:52px; border-radius:28px;
+    border-width:edit.has-focus ? 2px : 1px;border-color:edit.has-focus ? Colors.purple : Colors.muted;
+    background:Colors.panel;
+    HorizontalLayout {
+        padding-left:4px;padding-right:4px;spacing:0px;
+        Icon {width:44px;text:"\u{e567}";color:Colors.muted;}
+        Rectangle {horizontal-stretch:1;
+            if root.value=="":Text {x:0px;width:parent.width;text:root.hint;font-size:15px;color:Colors.muted;vertical-alignment:center;overflow:elide;}
+            edit := TextInput {vertical-alignment:center;font-size:16px;single-line:true;color:Colors.ink;
+                accessible-label:root.hint;edited=>{root.filter();} accepted=>{root.accept();}
+            }
+        }
+        if root.value!="":GlyphButton {glyph:"\u{e16a}";label:"Очистить";clicked=>{root.value="";root.filter();}}
+        if root.camera && root.value=="":GlyphButton {glyph:"\u{e4f7}";label:"Сканировать QR";clicked=>{root.scan();}}
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Huginn";
+    preferred-width: 414px; preferred-height: 820px;
+    min-width: 300px; min-height: 260px;
+    background: Colors.bg;
+    default-font-size: 15px;
+    default-font-family: "Roboto";
+    icon: @image-url("../resources/raven.png");
+    in-out property <string> page: "loading";
+    in-out property <string> notice;
+    in-out property <bool> onboarding;
+    in-out property <bool> configured;
+    in-out property <string> link-target;
+    in-out property <string> source-page;
+    in-out property <[Row]> contacts;
+    in-out property <bool> context-menu;
+    in-out property <string> context-action;
+    private property <bool> rail: root.width > root.height && root.width >= 480px;
+    in-out property <bool> busy;
+    out property <bool> dark: Colors.dark;
+    in-out property <bool> alerts;
+    in-out property <bool> android;
+    in property <bool> cache-history;
+    in-out property <bool> ios;
+    in-out property <string> code;
+    in-out property <image> offer-qr;
+    in-out property <[Choice]> profiles;
+    in-out property <[Choice]> nodes;
+    in-out property <string> login;
+    in-out property <string> my-link;
+    in-out property <image> qr;
+    in-out property <string> network-status;
+    in-out property <bool> offline;
+    in-out property <bool> online;
+    in-out property <string> network-error;
+    in-out property <string> destination;
+    in-out property <string> host;
+    in-out property <string> port: "4242";
+    in-out property <bool> auto: true;
+    in-out property <string> ttl;
+    in-out property <bool> send-on-enter;
+    in-out property <bool> previews;
+    in-out property <bool> colorful-menu: true;
+    in-out property <int> theme-mode <=> Colors.theme;
+    in-out property <int> accent-index;
+    private property <[color]> accents: [#2a9ef4, #6366f1, #9c59d1, #e65186, #e58724, #219b74];
+    changed accent-index => { Colors.accent = self.accents[self.accent-index]; }
+    in-out property <int> settings-section: -1;
+    out property <bool> wide-settings: root.width >= 820px;
+    private property <int> section: root.wide-settings && root.settings-section < 0 ? 2 : root.settings-section;
+    private property <[{title:string, glyph:string, tint:color}]> sections: [
+        {title:"Мой профиль", glyph:"\u{e491}", tint:#f44270},
+        {title:"Соединение", glyph:"\u{f062c}", tint:#41bd62},
+        {title:"Общие настройки", glyph:"\u{f36e}", tint:#3598ee},
+        {title:"Уведомления и звуки", glyph:"\u{f237}", tint:#f2544b},
+        {title:"Данные и память", glyph:"\u{f3ec}", tint:#42bd64},
+        {title:"Оформление", glyph:"\u{ef02}", tint:#36a8cb},
+        {title:"Стикеры и эмодзи", glyph:"\u{f019}", tint:#f5a000},
+        {title:"Папки чатов", glyph:"\u{f091}", tint:#bd73d8},
+    ];
+    in-out property <string> profile-edit;
+    in-out property <string> sticker-edit;
+    in-out property <string> sticker-action;
+    in-out property <int> sticker-index;
+    in-out property <string> sticker-target;
+    in-out property <string> sticker-new-name;
+    in-out property <bool> sticker-create;
+    public function sticker-form(action:string, index:int, value:string) {
+        root.sticker-action=action;
+        root.sticker-index=index;
+        root.sticker-edit=value;
+        root.sticker-new-name="";
+        root.sticker-target=root.category;
+        if (action=="move" || action=="merge") && root.categories.length>1 {
+            root.sticker-target=root.categories[0].key==root.category ? root.categories[1].key : root.categories[0].key;
+        }
+        root.sticker-create=action=="new" || root.categories.length==0 || ((action=="move" || action=="merge") && root.categories.length==1);
+        root.notice="";
+    }
+    in-out property <[Row]> storage-items;
+    in-out property <bool> copy-storage;
+    in-out property <int> storage-count;
+    in-out property <string> storage-size;
+    function settings-link(target:string) {
+        if target == "chunks" || target == "copies" {
+            root.event(target, "", "");
+        } else {
+            root.show(target);
+        }
+    }
+    in-out property <[Row]> chats;
+    in-out property <[Choice]> folders;
+    in-out property <[Choice]> custom-folders;
+    in-out property <[Choice]> categories;
+    in-out property <[Choice]> stickers;
+    in-out property <[Row]> downloads;
+    in-out property <Row> file-info;
+    in-out property <string> file-message;
+    in-out property <bool> downloads-foreground: true;
+    in-out property <[Bubble]> invitations;
+    in-out property <[Bubble]> messages;
+    in-out property <string> query;
+    in-out property <string> filter;
+    in-out property <string> active;
+    in-out property <string> chat-title;
+    in-out property <bool> group;
+    in-out property <bool> more;
+    in-out property <string> draft;
+    in-out property <string> file-name;
+    in-out property <[Choice]> attachments;
+    in-out property <string> batch-progress;
+    in-out property <bool> discarding;
+    in-out property <Row> context-row;
+    in-out property <[Choice]> context-folders;
+    in-out property <string> reply;
+    in-out property <string> reply-title;
+    in-out property <string> editing;
+    in-out property <Bubble> selected;
+    in-out property <string> input;
+    in-out property <string> category;
+    in-out property <string> folder;
+    in property <bool> automatic-folder;
+    in-out property <bool> deleting;
+    in-out property <bool> at-end: true;
+    in-out property <length> history-y;
+    in-out property <int> active-unread;
+    in-out property <int> scroll-serial;
+    callback event(string,string,string);
+    changed page => {root.event("visibility","","");}
+    changed at-end => {root.event("visibility","","");}
+    callback back();
+    function show(target:string) {
+        if target=="settings" || target=="downloads" || target=="network" || target=="folders" || target=="share" || target=="stickers" {
+            if root.page!="nodes" {root.source-page=root.page;}
+        }
+        root.page = target;
+        root.notice = "";
+        root.input = "";
+        root.deleting = false;
+    }
+    function send() {
+        if (!root.busy && (root.draft != "" || root.file-name != "")) {root.event("send", "", "");}
+    }
+    function respond(key:string,yes:bool){ root.event(yes ? "accept" : "decline",key,""); }
+    VerticalLayout {
+        x:0px;y:0px;width:root.width;height:root.height;
+        padding-top: root.safe-area-insets.top;
+        padding-left: root.safe-area-insets.left;
+        padding-right: root.safe-area-insets.right;
+        padding-bottom: root.safe-area-insets.bottom;
+        if root.page == "loading": VerticalLayout {
+            alignment: center; spacing: 12px;
+            Heading {text: "Huginn"; horizontal-alignment: center;}
+            Caption {text: "Открываем хранилище…";horizontal-alignment: center;}
+        }
+        if root.page == "failed": VerticalLayout {
+            alignment: center; padding: 22px; spacing: 16px;
+            Heading {text: "Профиль недоступен";}
+            Caption {text: "Не удалось открыть хранилище. Проверьте доступ к файлам приложения.";}
+            Tap {label: "Открыть ещё раз";primary:true;clicked => {root.event("reload","","");}}
+        }
+        if root.page == "welcome": ScrollView {
+            horizontal-scrollbar-policy:always-off;
+            VerticalLayout {
+                padding-left:max(24px,(root.width - 420px)/2); padding-right:self.padding-left;
+                spacing:12px;alignment:center;padding-top:24px;padding-bottom:24px;
+                Icon {text:"\u{f051d}";color:Colors.purple;font-size:72px;height:80px;}
+                Caption {text:root.configured ? "Подключение настроено" : "Автономный режим";color:Colors.purple;horizontal-alignment:center;}
+                Text {text:"Добро пожаловать в Huginn";font-size:23px;wrap:word-wrap;color:Colors.ink;horizontal-alignment:center;}
+                Caption {text:"Выберите логин или перенесите аккаунт с другого устройства.";font-size:15px;horizontal-alignment:center;}
+                Rectangle {height:8px;}
+                Entry {hint:"Ваш логин";value <=> root.login;
+                    accepted=>{if !root.busy {root.event("create",root.login,"");}}}
+                Tap {label:"Продолжить";primary:true;enabled: !root.busy && root.login!="";clicked=>{root.event("create",root.login,"");}}
+                HorizontalLayout {spacing:12px;
+                    Rectangle {height:1px;background:Colors.rule;} Caption {text:"или";} Rectangle {height:1px;background:Colors.rule;}
+                }
+                Tap {label:"Ввести ключ";glyph:"\u{f052b}";outlined:true;clicked=>{root.show("restore");}}
+                if root.android || root.ios:Tap {label:"Сканировать QR-код для входа";glyph:"\u{e4f7}";outlined:true;
+                    clicked=>{root.show("restore");if root.configured {root.event("scan","","");}}}
+                Tap {label:"Изменить подключение";glyph:"\u{e586}";plain:true;clicked=>{root.show("network");}}
+            }
+        }
+        if root.page == "restore": VerticalLayout {
+            Nav {title:"Вход по ключу";back=>{root.back();}}
+            ScrollView {horizontal-scrollbar-policy:always-off;
+                VerticalLayout {padding:24px;spacing:16px;alignment:start;
+                    Caption {text:"Откройте настройки профиля на другом устройстве и создайте ключ переноса. Оба устройства должны использовать один сервер Muninn.";font-size:15px;}
+                    if !root.configured:Tap {label:"Настроить подключение";primary:true;clicked=>{root.show("network");}}
+                    if root.configured:Entry {hint:"Одноразовый ключ";value <=> root.input;locked:root.busy;}
+                    if root.configured && (root.android || root.ios):Tap {label:"Сканировать QR-код";glyph:"\u{e4f7}";outlined:true;clicked=>{root.event("scan","","");}}
+                    if root.configured:Tap {label:"Получить и открыть";primary:true;enabled:!root.busy && root.input!="";clicked=>{root.event("restore",root.input,"");}}
+                }
+            }
+        }
+        if root.page == "chats" || root.page == "forward": VerticalLayout {
+            if root.page == "chats": Rectangle {
+                height:56px;
+                Text {x:max(12px,min((parent.width - self.preferred-width)/2,shortcuts.x - self.preferred-width - 4px));width:max(0px,shortcuts.x - self.x); text:"Huginn Messenger";
+                    color:Colors.ink;font-size:root.width<360px?18px:21px;vertical-alignment:center;overflow:elide;}
+                shortcuts := HorizontalLayout {
+                    width:self.preferred-width; x:parent.width - self.width - 4px;alignment:end;
+                    if root.invitations.length>0: Rectangle {width:48px;
+                        GlyphButton {y:4px;glyph:"\u{e2ec}";label:"Приглашения в группы";clicked=>{root.show("invitations");}}
+                        Rectangle {width:18px;height:18px;border-radius:9px;x:27px;y:5px;background:Colors.red;
+                            Text {text:root.invitations.length;color:Colors.bg;font-size:11px;vertical-alignment:center;horizontal-alignment:center;}
+                        }
+                    }
+                    GlyphButton {glyph:"\u{eff2}";label:"Загрузки";clicked=>{root.show("downloads");}}
+                    GlyphButton {glyph:"\u{e57f}";label:"Настройки";clicked=>{root.settings-section=-1; root.show("settings");}}
+                }
+            }
+            if root.page=="chats": ConnectionIndicator {
+                online:root.online;offline:root.offline;error:root.network-error;
+                TouchArea {clicked=>{root.show("network");}}
+            }
+            if root.page == "forward": Nav {title: "Переслать";back => {root.back();}}
+            HorizontalLayout {
+                if root.rail && root.page=="chats":Rectangle {
+                    width:108px;background:Colors.panel;
+                    VerticalLayout {
+                        rail-view:=ScrollView { horizontal-scrollbar-policy:always-off;vertical-scrollbar-policy:always-off;
+                            VerticalLayout {padding:4px;spacing:3px;alignment:start;
+                                for f in root.folders:FolderTab {
+                                    tab:f;rail:true;current:root.filter==f.key;choose=>{root.event("filter",f.key,"");}
+                                    function reveal-current(){
+                                        if self.current {
+                                            rail-view.content-y=clamp((rail-view.visible-height - self.height)/2 - self.y,
+                                                min(0px,rail-view.visible-height - rail-view.content-height),0px);
+                                        }
+                                    }
+                                    init=>{self.reveal-current();}
+                                    changed current=>{self.reveal-current();}
+                                }
+                            }
+                        }
+                        GlyphButton {glyph:"\u{f05ff}";label:"Папки чатов";clicked=>{root.show("folders");}}
+                    }
+                }
+                VerticalLayout {
+                    HorizontalLayout {padding-left:16px;padding-right:16px;padding-top:8px;padding-bottom:6px;
+                        SearchBox {value <=> root.query;camera:root.page=="chats" && (root.android || root.ios);
+                            hint:root.page=="chats" ? "Поиск чатов или ссылка на пир" : "Поиск получателя";
+                            filter=>{root.event("filter",root.filter,"");}
+                            scan=>{root.event("scan","","");}
+                            accept=>{if root.link-target!="" {root.event("resolve",root.query,"");}}
+                        }
+                    }
+                    if !root.rail && root.page=="chats": HorizontalLayout {
+                        padding-left:16px;padding-right:16px;padding-top:5px;padding-bottom:4px;
+                        Rectangle {height:50px;border-radius:25px;clip:true;background:Colors.panel;
+                            HorizontalLayout {
+                                tab-strip := ScrollView {horizontal-scrollbar-policy:always-off;vertical-scrollbar-policy:always-off;content-width:tabs.preferred-width;
+                                    tabs:=HorizontalLayout {padding:4px;spacing:2px;
+                                        for f in root.folders:FolderTab {
+                                            tab:f;current:root.filter==f.key;choose=>{root.event("filter",f.key,"");}
+                                            function reveal() {
+                                                if self.current {
+                                                    tab-strip.content-x=clamp((tab-strip.visible-width - self.width)/2 - self.x,
+                                                        min(0px,tab-strip.visible-width - tab-strip.content-width),0px);
+                                                }
+                                            }
+                                            changed current => {self.reveal();}
+                                            init=>{self.reveal();}
+                                        }
+                                    }
+                                }
+                                GlyphButton {glyph:"\u{f05ff}";label:"Папки чатов";clicked=>{root.show("folders");}}
+                            }
+                        }
+                    }
+                    if root.link-target!="": HorizontalLayout {
+                        padding:12px;
+                        Tap {label:"Открыть чат · "+root.link-target;glyph:"\u{e492}";enabled:!root.busy;clicked=>{root.event("resolve",root.query,"");}}
+                    }
+                    area := Rectangle {vertical-stretch:1;clip:true;
+                        if root.chats.length==0 && root.link-target=="": VerticalLayout {alignment:center;spacing:10px;
+                            Icon {text:root.query!=""?"\u{e568}":"\u{f091}";font-size:55px;color:Colors.rule;height:62px;}
+                            Caption {text:root.query!=""?"Пиры и группы не найдены":"В этой папке пока нет чатов";font-size:16px;horizontal-alignment:center;}
+                        }
+                        SwipeGestureHandler {
+                            handle-swipe-left:root.page=="chats";handle-swipe-right:root.page=="chats";
+                            swiped=>{if abs(self.current-position.x - self.pressed-position.x)>44px {
+                                root.event("step-folder",self.current-position.x < self.pressed-position.x ? "next" : "prev","");
+                            }}
+                            ListView {
+                                horizontal-scrollbar-policy:always-off;
+                                for item[i] in root.chats:Rectangle {
+                                    height:row.height + (i+1==root.chats.length && root.page=="chats" ? 84px : 0px);
+                                    row:=ChatRow {y:0px;item:item;sectioned:true;
+                                        clicked=>{if root.page=="forward" {root.event("forward",root.selected.key,item.key);}
+                                            else {root.event("open",item.key,"");}}
+                                        menu=>{if root.page=="chats" {root.event("context",item.key,"");}}
+                                    }
+                                }
+                            }
+                        }
+                        if root.page=="chats" && area.height>105px: Rectangle {
+                            width:root.width<350px?56px:167px;height:56px;border-radius:16px;
+                            x:parent.width - self.width - 16px;y:parent.height - self.height - 16px;
+                            background:fab-hit.pressed?Colors.rule:Colors.wash;
+                            drop-shadow-color:#00000020;drop-shadow-offset-y:3px;drop-shadow-blur:8px;
+                            accessible-role:button;accessible-label:"Новая группа";accessible-action-default=>{root.show("new");}
+                            HorizontalLayout {alignment:center;spacing:10px;
+                                Icon {text:"\u{e2ec}";color:Colors.ink;}
+                                if root.width>=350px:Text {text:"Новая группа";font-weight:500;vertical-alignment:center;font-size:14px;color:Colors.ink;}
+                            }
+                            fab-hit:=TouchArea {clicked=>{root.show("new");}}
+                        }
+                    }
+                }
+            }
+        }
+        if root.page=="invitations":VerticalLayout {
+            Nav {title:"Приглашения в группы";back=>{root.back();}}
+            ScrollView {horizontal-scrollbar-policy:always-off;
+                VerticalLayout {padding:16px;spacing:16px;alignment:start;
+                    for inv in root.invitations:VerticalLayout {
+                        spacing:8px;
+                        Caption {text:inv.author+" приглашает в группу «"+inv.body+"»";font-size:16px;}
+                        HorizontalLayout {spacing:8px;
+                            Tap {label:"Принять";primary:true;clicked=>{root.respond(inv.key,true);}}
+                            Tap {label:"Отклонить";clicked=>{root.respond(inv.key,false);}}
+                        }
+                    }
+                }
+            }
+        }
+        if root.page=="new":VerticalLayout {
+            Nav {title:"Новая группа";back=>{root.back();}}
+            ScrollView {horizontal-scrollbar-policy:always-off;
+                VerticalLayout {padding:20px;spacing:14px;alignment:start;
+                    Entry {hint:"Название группы";value <=>root.input;accepted=>{if root.input!="" {root.event("group",root.input,"");}}}
+                    Tap {label:"Создать группу";primary:true;glyph:"\u{e2ec}";enabled:root.input!=""&&!root.busy;clicked=>{root.event("group",root.input,"");}}
+                    Caption {text:"После создания добавьте участников через кнопку приглашения в чате.";font-size:15px;}
+                    Tap {label:"Моя ссылка и QR-код";plain:true;clicked=>{root.show("share");}}
+                }
+            }
+        }
+        if root.page == "nodes": VerticalLayout {
+            Nav {title:"Публичные узлы";note:"directory.rns.recipes";back => {root.back();}}
+            ListView {horizontal-scrollbar-policy:always-off;
+                for node in root.nodes: Tap {
+                    label:node.key + "   ·   " + node.title; plain:true;
+                    clicked => {root.host=node.key;root.port=node.title;root.show("network");}
+                }
+            }
+        }
+        if root.page == "network": VerticalLayout {
+            Nav {title: "Huginn Messenger";back=>{root.back();}}
+            ScrollView {
+                horizontal-scrollbar-policy:always-off;
+                VerticalLayout {padding-left:max(20px,(root.width - 520px)/2); padding-right:self.padding-left;
+                    padding-top:20px;padding-bottom:24px;spacing:12px;alignment:center;
+                    Text {text:"Подключение к Reticulum";font-size:23px;wrap:word-wrap;color:Colors.ink;}
+                    Caption {text:"Введите RNS-адрес Muninn и выберите способ подключения или импортируйте настройки.";font-size:15px;}
+                    HorizontalLayout {spacing:10px;
+                        Tap {label:"Импорт";glyph:"\u{f05d}";outlined:true;clicked=>{root.event("import","","");}}
+                        Tap {label:"Экспорт";glyph:"\u{f05b}";outlined:true;clicked=>{root.event("export-settings","","");}}
+                    }
+                    Caption {text:"Адрес Muninn";font-weight:500;}
+                    Entry {hint:"rns://…";value <=> root.destination;}
+                    Caption {text:"Подключение";font-weight:500;}
+                    Tap {label:root.auto ? "Поиск в локальной сети включён" : "Поиск в локальной сети выключен";
+                        glyph:root.auto?"\u{e1f6}":"";outlined:!root.auto;size:14px;clicked=>{root.auto=!root.auto;}}
+                    Caption {text:root.auto?"Для связи вне локальной сети можно добавить TCP-узел.":"Укажите адрес TCP-узла Reticulum.";}
+                    HorizontalLayout {spacing:8px;
+                        Entry {hint:"Хост или IP";value <=> root.host;}
+                        Entry {width:86px;hint:"Порт";numeric:true;value <=> root.port;}
+                    }
+                    Tap {label:"Выбрать публичный узел";enabled:!root.busy;plain:true;clicked=>{root.event("nodes","","");}}
+                    if root.ios && root.auto: Caption {text:"Для поиска в локальной сети нужна сборка iOS с разрешением на multicast.";}
+                    if root.network-error != "":Caption {text:root.network-error;color:Colors.red;}
+                    Tap {label:root.onboarding?"Сохранить и продолжить":"Подключиться";enabled:!root.busy;primary:true;clicked=>{root.event("connect","","");}}
+                    Tap {label:"Работать без сети";plain:true;enabled:!root.busy;clicked=>{root.event("disconnect","","");}}
+                }
+            }
+        }
+        if root.page == "settings": Rectangle {
+            VerticalLayout {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                Nav {
+                    title: root.wide-settings || root.section < 0 ? "Настройки" : root.sections[root.section].title;
+                    back => {root.back();}
+                }
+                ConnectionIndicator {online: root.online; offline: root.offline; error: root.network-error;}
+                HorizontalLayout {
+                    if root.section < 0 || root.wide-settings: ScrollView {
+                        width: root.wide-settings ? 310px : root.width - root.safe-area-insets.left - root.safe-area-insets.right;
+                        horizontal-scrollbar-policy: always-off;
+                        VerticalLayout {
+                            padding-left: 10px; padding-right: 10px; padding-top: 12px; padding-bottom: 12px; alignment: start;
+                            for option[i] in root.sections: VerticalLayout {
+                                padding-bottom: i == 0 ? 22px : 4px;
+                                item := Rectangle {
+                                    private property <bool> current: root.wide-settings && root.section == i;
+                                    height: 56px; border-radius: 26px;
+                                    background: self.current ? Colors.purple : tile.pressed ? Colors.wash : transparent;
+                                    accessible-role: button;
+                                    accessible-label: option.title;
+                                    accessible-action-default => {root.settings-section = i;}
+                                    HorizontalLayout {
+                                        padding-left: 16px; padding-right: 16px; spacing: 16px;
+                                        VerticalLayout {
+                                            width:30px; alignment:center;
+                                            Rectangle {
+                                                width: 30px; height: 30px; border-radius: 8px;
+                                                background: root.colorful-menu ? option.tint : Colors.accent;
+                                                Icon {text: option.glyph; color: white; font-size: 21px;}
+                                            }
+                                        }
+                                        Text {
+                                            text: option.title; font-size: 16px; horizontal-stretch: 1;
+                                            vertical-alignment: center; overflow: elide;
+                                            color: item.current ? Colors.on-accent : Colors.ink;
+                                        }
+                                        Icon {text: "\u{e15f}"; font-size: 18px; color: item.current ? Colors.on-accent : Colors.muted;}
+                                    }
+                                    tile := TouchArea {enabled: !root.busy; clicked => {
+                                        root.notice = "";
+                                        root.settings-section = i;
+                                        if i == 0 {root.profile-edit = root.login;}
+                                    }}
+                                }
+                            }
+                        }
+                    }
+                    if root.wide-settings: Rectangle {width: 1px; background: Colors.rule;}
+                    if root.section >= 0: ScrollView {
+                        horizontal-scrollbar-policy: always-off;
+                        horizontal-stretch: 1;
+                        private property <int> shown: root.section;
+                        changed shown => {self.content-y = 0px;}
+                        VerticalLayout {
+                            padding-top: 24px; padding-bottom: 24px;
+                            padding-left: max(20px, (root.width - 1023px) / 2);
+                            padding-right: max(20px, (root.width - 1023px) / 2);
+                            spacing: 16px; alignment: start;
+                            if root.wide-settings: Heading {text: root.sections[root.section].title; font-weight: 400;}
+                            if root.section == 0: VerticalLayout {
+                                spacing: 14px;
+                                Caption {text:"Аккаунт"; font-size:16px; color:Colors.purple; font-weight:500;}
+                                Entry {hint:"Логин"; value <=> root.profile-edit; locked:root.busy;}
+                                if root.profile-edit != root.login: Caption {text:"Изменить логин можно в автономном режиме до появления истории и групп. Ссылка на ваш профиль изменится.";}
+                                if root.profile-edit != root.login: Tap {
+                                    label: "Сохранить"; primary:true; enabled: !root.busy && root.profile-edit != "";
+                                    clicked => {root.event("login",root.profile-edit,"");}
+                                }
+                                Rectangle {height: 8px;}
+                            }
+                            VerticalLayout {
+                                for link in [
+                                    {section:0, label:"Поделиться пиром", note:"Ссылка на чат и QR-код", icon:"\u{f378}", target:"share"},
+                                    {section:0, label:"Перенос аккаунта", note:"Устройства, профили и ключ входа", icon:"\u{e6c7}", target:"pairing"},
+                                    {section:1, label:"Сеть RNS", note:root.destination == "" ? root.network-status : root.destination, icon:"\u{f0616}", target:"network"},
+                                    {section:4, label:"Чанки файлов", note:"Части вложений хранятся до 365 дней, в том числе в «Избранном».", icon:"\u{f497}", target:"chunks"},
+                                    {section:4, label:"Загруженные файлы", note:"Копии в каталоге экспорта приложения", icon:"\u{eff0}", target:"copies"},
+                                    {section:4, label:"Текущие загрузки", note:"Состояние и управление загрузками", icon:"\u{eff3}", target:"downloads"},
+                                    {section:7, label:"Управление папками чатов", note:"", icon:"\u{f091}", target:"folders"}
+                                ]: VerticalLayout {
+                                    if root.section == link.section: Rectangle {
+                                        height: max(60px, entry-detail.preferred-height + 16px);
+                                        border-radius: 20px; background: link-hit.pressed ? Colors.wash : transparent;
+                                        accessible-role: button; accessible-label: link.label;
+                                        accessible-action-default => {root.settings-link(link.target);}
+                                        HorizontalLayout {
+                                            spacing: 14px;
+                                            Icon {text:link.icon; color:Colors.muted;}
+                                            entry-detail := VerticalLayout {
+                                                alignment:center; spacing:3px; horizontal-stretch:1;
+                                                Caption {text:link.label; font-size:16px; color:Colors.ink;}
+                                                if link.note != "": Caption {text:link.note; font-size:14px;}
+                                            }
+                                            Icon {text:"\u{e15f}"; color:Colors.muted;}
+                                        }
+                                        link-hit := TouchArea {enabled: !root.busy; clicked => {root.settings-link(link.target);}}
+                                    }
+                                }
+                            }
+                            if root.section == 3 && !root.android && !root.ios: Caption {
+                                text: "Системные уведомления доступны в приложениях для Android и iOS.";
+                                font-size: 15px;
+                            }
+                            if root.section == 3 && root.android: Tap {
+                                label: "Настройки уведомлений Android"; plain: true;
+                                clicked => {root.event("alert-settings","","");}
+                            }
+                            if root.section == 4: VerticalLayout {
+                                spacing: 12px;
+                                Caption {text:"Срок хранения частей сообщений"; font-size:16px; color:Colors.ink;}
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    for choice in [{key:"1d",title:"1 день"},{key:"1w",title:"1 неделя"},{key:"1m",title:"1 месяц"}]: Tap {
+                                        label:choice.title; size:14px; primary:root.ttl == choice.key;
+                                        clicked => {root.event("ttl",choice.key,"");}
+                                    }
+                                }
+                                Caption {text:"Этот срок действует только для доставки сообщений. У частей файлов отдельный срок хранения.";}
+                            }
+                            if root.section == 5: VerticalLayout {
+                                spacing: 14px;
+                                Caption {text:"Тема"; font-size:16px; color:Colors.ink; font-weight:500;}
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    for theme[t] in ["Системная", "Светлая", "Тёмная"]: Tap {
+                                        label: theme; size: root.width < 365px ? 12px : 14px; primary: root.theme-mode == t;
+                                        clicked => {root.event("theme","" + t,"");}
+                                    }
+                                }
+                                Rectangle {height: 4px;}
+                                Caption {text:"Акцентный цвет меню"; font-size:16px; color:Colors.ink; font-weight:500;}
+                                HorizontalLayout {
+                                    spacing: 6px; alignment: start;
+                                    for color[i] in root.accents: Rectangle {
+                                        width: min(44px, (root.width - 70px) / 6); height:self.width; border-radius:self.width / 2;
+                                        background:color;
+                                        accessible-role:button; accessible-label:"Цвет " + (i + 1);
+                                        accessible-action-default => {root.event("accent","" + i,"");}
+                                        if i == root.accent-index: Icon {text:"\u{e156}"; color:white;}
+                                        TouchArea {clicked => {root.event("accent","" + i,"");}}
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                for flag in [
+                                    {section:2, key:"send-enter", label:"Отправка по Enter", value:root.send-on-enter, icon:"\u{e35a}",
+                                        note:root.android || root.ios ? (root.send-on-enter ? "Enter отправляет сообщение" : "Enter переносит строку") : (root.send-on-enter ? "Enter отправляет сообщение, Shift+Enter переносит строку" : "Enter переносит строку, Shift+Enter отправляет сообщение")},
+                                    {section:3, key:"notify", label:"Уведомления", value:root.alerts, icon:"\u{f237}", note:"Управляйте звуком в настройках системы."},
+                                    {section:3, key:"previews", label:"Показывать текст сообщений", value:root.previews, icon:"\u{f4a1}", note:"При отключении останутся имя отправителя и название группы."},
+                                    {section:5, key:"colorful", label:"Разноцветные значки меню", value:root.colorful-menu, icon:"\u{ef02}", note:"Выключите, чтобы все разделы использовали акцентный цвет."}
+                                ]: VerticalLayout {
+                                    if root.section == flag.section && (root.section != 3 || root.android || root.ios): Rectangle {
+                                        height: max(62px, details.preferred-height + 16px);
+                                        accessible-role:checkbox; accessible-label:flag.label; accessible-checked:flag.value;
+                                        accessible-action-default => {root.event(flag.key,"","");}
+                                        HorizontalLayout {
+                                            spacing: 14px;
+                                            Icon {text:flag.icon; color: Colors.muted;}
+                                            details := VerticalLayout {
+                                                horizontal-stretch:1; alignment:center; spacing:3px;
+                                                Caption {text:flag.label; color:Colors.ink; font-size:16px;}
+                                                Caption {text:flag.note; font-size:14px;}
+                                            }
+                                            VerticalLayout {
+                                                width:52px; alignment:center;
+                                                Rectangle {
+                                                    width: 52px; height: 32px; border-radius:16px;
+                                                    background: flag.value ? Colors.purple : Colors.panel;
+                                                    border-color: flag.value ? Colors.purple : Colors.muted;
+                                                    border-width: 2px;
+                                                    Rectangle {
+                                                        x: flag.value ? 24px : 8px;
+                                                        width:flag.value ? 24px : 16px; height:self.width; border-radius:self.width / 2;
+                                                        background:flag.value ? Colors.on-accent : Colors.muted;
+                                                        animate x {duration:125ms;}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        TouchArea {enabled: !root.busy; clicked => {root.event(flag.key,"","");}}
+                                    }
+                                }
+                            }
+                            if root.section == 5: Rectangle {
+                                height:56px; background:Colors.wash; border-radius:24px;
+                                HorizontalLayout {
+                                    padding-left:16px; padding-right:16px; spacing:12px;
+                                    Icon {text:"\u{ef02}"; color:Colors.accent;}
+                                    Caption {text:"Предпросмотр меню"; color:Colors.ink; font-size:16px; horizontal-stretch:1;}
+                                    Icon {text:"\u{e15f}";}
+                                }
+                            }
+                            if root.section == 6: VerticalLayout {
+                                spacing:12px;
+                                Caption {text:"Выберите стикер, чтобы изменить его. Удерживайте стикер или папку, чтобы открыть меню.";font-size:15px;}
+                                Tap {label:"Управление коллекцией";primary:true;clicked=>{root.show("stickers");}}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if root.page == "storage": VerticalLayout {
+            Nav {
+                title:root.copy-storage ? "Загруженные файлы" : "Чанки файлов";
+                action:root.deleting ? "" : "Обновить";
+                more => {root.event(root.copy-storage ? "copies" : "chunks","","");}
+                back => {root.back();}
+            }
+            if !root.deleting: VerticalLayout {
+                padding-left: 16px; padding-right: 16px; spacing: 8px; padding-bottom: 16px;
+                Caption {
+                    text:root.copy-storage ? "Здесь можно удалить копии из хранилища приложения. Файлы, сохранённые в другие папки, останутся."
+                        : "Здесь только части отправленных и полученных вами файлов. Очистка оставит историю чатов и оригиналы файлов.";
+                }
+                if root.storage-items.length > 0: Tap {
+                    label: root.storage-count == root.storage-items.length ? "Снять выделение" : "Выбрать все";
+                    plain:true; clicked => {root.event("select-storage","","");}
+                }
+                if root.storage-items.length == 0: Caption {
+                    text:"Нет файлов для очистки"; height:88px; horizontal-alignment:center;
+                }
+                ListView {
+                    horizontal-scrollbar-policy: always-off;
+                    for entry in root.storage-items: Rectangle {
+                        height:64px;
+                        accessible-role:checkbox; accessible-label:entry.title; accessible-checked:entry.badge != "";
+                        accessible-action-default => {root.event("select-storage",entry.key,"");}
+                        HorizontalLayout {
+                            spacing:14px;
+                            Icon {text:entry.badge == "" ? "\u{e158}" : "\u{e157}"; color:Colors.purple;}
+                            VerticalLayout {
+                                horizontal-stretch:1; alignment:center; spacing:3px;
+                                Text {text:entry.title; font-size:16px; overflow:elide; color:Colors.ink;}
+                                Caption {text:entry.note;}
+                            }
+                        }
+                        TouchArea {enabled:!root.busy; clicked => {root.event("select-storage",entry.key,"");}}
+                    }
+                }
+                Tap {
+                    label:"Удалить выбранное (" + root.storage-count + ") · " + root.storage-size;
+                    primary:true; enabled:root.storage-count > 0 && !root.busy;
+                    clicked => {root.deleting=true;}
+                }
+            }
+            if root.deleting: ScrollView {
+                horizontal-scrollbar-policy:always-off;
+                VerticalLayout {
+                    padding:20px; spacing:16px; alignment:start;
+                    Heading {text:"Удалить файлы (" + root.storage-count + ")?"; font-size:20px;}
+                    Caption {font-size:15px; text:root.copy-storage ?
+                        "Будут удалены выбранные копии из каталога экспорта Huginn. Отменить удаление нельзя."
+                        : "Части файлов будут удалены с этого устройства, отправка и загрузка остановятся. Если у вас нет другой копии, восстановить файл может быть невозможно.";}
+                    Tap {label:"Отмена"; clicked => {root.deleting=false;}}
+                    Tap {label:"Удалить"; danger:true; plain:true; enabled:!root.busy;
+                        clicked => {root.deleting=false; root.event("clear-storage","","");}}
+                }
+            }
+        }
+        if root.page == "pairing": VerticalLayout {
+            Nav {title: "Устройства и профили";back => {root.back();}}
+            ScrollView {
+                horizontal-scrollbar-policy:always-off;
+                VerticalLayout {padding: 20px;spacing: 12px;alignment: start;
+                    if root.profiles.length > 0: Caption {text: "Переключиться на другой профиль";font-weight:600;}
+                    for profile in root.profiles: Tap {label: profile.title; enabled: !root.busy;clicked => {root.event("switch",profile.key,"");}}
+                    if !root.online: Caption {text: "Для переноса подключите оба устройства к одному серверу Muninn.";}
+                    Heading {text:"Передать профиль";font-size:18px;}
+                    Caption {text: "Код даёт полный доступ к ключам и истории. Показывайте его только своему устройству. Он действует две минуты и сработает один раз.";}
+                    if root.code != "": Image {source: root.offer-qr; image-fit:contain; height:min(264px,root.width - 44px);image-rendering:pixelated;}
+                    if root.code != "": Tap {label:"Скопировать одноразовый код";clicked => {root.event("copy",root.code,"");}}
+                    Tap {label:root.code=="" ? "Создать код" : "Обновить код";enabled:root.online && !root.busy;clicked => {root.event("offer","","");}}
+                    if root.code == "": VerticalLayout {alignment:start; spacing:12px;
+                        Rectangle {height:8px;}
+                        Heading {text:"Принять профиль";font-size:18px;}
+                        Caption {text: "Вставьте код с другого устройства. Huginn создаст отдельную базу. Текущий профиль останется на устройстве.";}
+                        Entry {hint:"Одноразовый код";value <=> root.input;locked:root.busy;}
+                        if (root.android || root.ios): Tap {label: "Сканировать QR-код";enabled:!root.busy;clicked => {root.event("scan","","");}}
+                        Tap {label:"Получить и открыть";primary:true;enabled:root.online && !root.busy && root.input!="";clicked => {root.event("receive",root.input,"");}}
+                    }
+                }
+            }
+        }
+        if root.page == "downloads": VerticalLayout {
+            HorizontalLayout {
+                height:56px;padding-left:4px;padding-right:4px;spacing:8px;
+                GlyphButton {glyph:"\u{e092}";label:"Назад";clicked=>{root.back();}}
+                Heading {text:"Загрузки";font-size:20px;horizontal-stretch:1;}
+                GlyphButton {glyph:"\u{e514}";label:"Обновить";enabled:!root.busy;clicked=>{root.event("downloads-refresh","","");}}
+            }
+            ConnectionIndicator {online:root.online;offline:root.offline;error:root.network-error;}
+            if root.downloads.length == 0: VerticalLayout {
+                alignment:center;spacing:12px;vertical-stretch:1;
+                Icon {text:"\u{e202}";font-size:48px;color:Colors.muted;height:52px;}
+                Caption {text:"Нет активных загрузок";horizontal-alignment:center;font-size:15px;}
+            }
+            if root.downloads.length > 0: ListView {
+                horizontal-scrollbar-policy:always-off;
+                for item in root.downloads: Rectangle {
+                    height:116px;
+                    card := Rectangle {
+                        x:14px;y:6px;width:parent.width - 28px;height:104px;
+                        background:Colors.surface;border-radius:16px;
+                        property <bool> active: item.badge=="downloading" || item.badge=="verifying";
+                        property <bool> ready: item.badge=="ready" || item.badge=="completed";
+                        property <bool> retry: item.badge=="cancelled" || item.badge=="stopped" || item.badge=="expired" || item.badge=="failed";
+                        HorizontalLayout {
+                            padding-left:14px;padding-right:6px;spacing:10px;
+                            Icon {text:"\u{f12d}";width:24px;color:card.active ? Colors.purple : card.ready ? Colors.success : Colors.muted;}
+                            VerticalLayout {
+                                horizontal-stretch:1;alignment:center;spacing:7px;
+                                Text {text:item.title;color:Colors.ink;font-size:16px;font-weight:500;overflow:elide;wrap:no-wrap;}
+                                Rectangle {
+                                    background:Colors.wash;height:5px;border-radius:3px;
+                                    accessible-role:progress-indicator;
+                                    accessible-label:item.title;
+                                    accessible-value:item.count+"%";
+                                    Rectangle {x:0px;width:parent.width * (item.count.to-float() / 100);border-radius:3px;
+                                        background:card.ready ? Colors.success : card.active ? Colors.purple : Colors.muted;}
+                                }
+                                Caption {text:item.note;font-size:13px;}
+                            }
+                            if card.active || card.retry || card.ready: VerticalLayout {
+                                alignment:center;
+                                GlyphButton {
+                                    glyph:card.active ? "\u{e16a}" : card.retry ? "\u{e531}" : "\u{e551}";
+                                    label:card.active ? "Остановить загрузку" : card.retry ? "Загрузить снова" : "Сохранить файл";
+                                    enabled:!root.busy;
+                                    clicked=>{root.event(card.active ? "download-cancel" : card.retry ? "download-retry" : "download-export",item.key,"");}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Only refresh while the screen is visible and a transfer is active.
+            Timer {
+                interval:1s;
+                running:root.downloads-foreground && root.online && !root.busy && root.downloads.length>0 && root.downloads[0].badge=="downloading";
+                triggered=>{root.event("downloads-poll","","");}
+            }
+        }
+        if root.page=="folders":VerticalLayout {
+            Nav {title:"Папки чатов";back=>{root.back();}}
+            ScrollView {horizontal-scrollbar-policy:always-off;
+                VerticalLayout {padding:16px;spacing:12px;alignment:start;
+                    Caption {text:"Пользовательские папки";color:Colors.purple;font-size:15px;font-weight:500;}
+                    for f[i] in root.custom-folders:HorizontalLayout {
+                        Tap {label:f.title;glyph:"\u{f091}";plain:true;horizontal-stretch:1;clicked=>{root.event("manage-folder",f.title,"");}}
+                        GlyphButton {glyph:"\u{e0a0}";label:"Выше";enabled:i>0;clicked=>{root.event("move-folder",f.title,"up");}}
+                        GlyphButton {glyph:"\u{e097}";label:"Ниже";enabled:i+1 < root.custom-folders.length;clicked=>{root.event("move-folder",f.title,"down");}}
+                    }
+                    Caption {text:"Добавляйте чаты в несколько папок долгим нажатием на чат. Порядок папок можно менять стрелками.";font-size:15px;}
+                    Entry {hint:"Название папки";value <=> root.input;accepted=>{if root.input!="" {root.event("new-folder",root.input,"");}}}
+                    Tap {label:"Создать папку";glyph:"\u{e047}";primary:true;enabled:root.input!="";clicked=>{root.event("new-folder",root.input,"");}}
+                }
+            }
+        }
+        if root.page == "folder": VerticalLayout {
+            Nav {title:root.folder;back=>{root.back();}}
+            HorizontalLayout {padding:12px;spacing:6px;
+                Entry {hint:"Название папки";value <=> root.input;}
+                GlyphButton {label:"Переименовать";glyph:"\u{e1f6}";enabled:root.input!="" && root.input!=root.folder;clicked=>{root.event("rename-folder",root.folder,root.input);}}
+            }
+            if root.automatic-folder: Caption {text:"Состав папки определяется автоматически"; horizontal-alignment:center;}
+            ListView {for item in root.chats: ChatRow {item:item;clicked=>{if !root.automatic-folder {root.event("folder-chat",root.folder,item.key);}}}}
+            if !root.deleting:Tap {label:"Удалить папку";danger:true;plain:true;clicked=>{root.deleting=true;}}
+            if root.deleting:HorizontalLayout {
+                Tap {label:"Отмена";plain:true;clicked=>{root.deleting=false;}}
+                Tap {label:"Удалить папку";danger:true;clicked=>{root.event("remove-folder",root.folder,"");root.page="folders";root.input="";}}
+            }
+        }
+        if root.page == "share": VerticalLayout {
+            Nav {title: "Поделиться профилем";back => {root.back();}}
+            ScrollView {horizontal-scrollbar-policy: always-off;
+                VerticalLayout {padding: 22px;spacing: 16px;alignment:center;
+                    Heading {text: root.login;horizontal-alignment:center;}
+                    Image {source: root.qr;image-fit:contain; height: min(280px,root.width - 54px);image-rendering:pixelated;}
+                    Caption {text: "Ссылка содержит имя и открытый ключ. Скопируйте её и передайте собеседнику.";}
+                    Entry {value:root.my-link;locked:true;}
+                    Tap {label:"Скопировать ссылку";primary:true;clicked => {root.event("copy",root.my-link,"");}}
+                }
+            }
+        }
+        if root.page == "chat" || root.page == "actions" || root.page == "attachment": Rectangle {
+            vertical-stretch:1;
+            VerticalLayout {
+                x:0px;y:0px;width:parent.width;height:parent.height;
+                HorizontalLayout {
+                    height: 56px; padding-left: 4px; padding-right: 4px;
+                    GlyphButton { glyph:"\u{e092}"; label:"Назад"; clicked => {root.back();} }
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center; padding-left: 8px;
+                        Heading {text: root.chat-title; font-size: 16px; font-weight: 500;}
+                        if root.group: Caption {text:"Группа";font-size:12px;}
+                    }
+                    if root.editing == "" && (root.draft != "" || root.reply != "" || root.attachments.length > 0):
+                        GlyphButton {glyph:"\u{efab}";label:"Сбросить черновик";enabled:!root.busy;clicked=>{root.discarding=true;}}
+                    GlyphButton {glyph:"\u{eff2}";label:"Загрузки";clicked=>{root.show("downloads");}}
+                    GlyphButton {
+                        glyph:root.group ? "\u{e492}" : root.active == "__saved_messages__" ? "\u{e404}" : "\u{f00d}";
+                        label:root.group ? "Пригласить в группу" : root.active == "__saved_messages__" ? "Действия" : "Переименовать пир";
+                        clicked=>{root.show("manage");}
+                    }
+                }
+                ConnectionIndicator {online:root.online; offline:root.offline; error:root.network-error;}
+                history := ScrollView {
+                    // Reuse only the viewport while the caret blinks at the live end.
+                    cache-rendering-hint: root.cache-history && root.at-end && composer.has-focus;
+                    horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: always-off;
+                    vertical-stretch:1;
+                    min-height: 0px;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, timeline.preferred-height);
+                    content-y <=> root.history-y;
+                    private property <int> serial: root.scroll-serial;
+                    private property <length> anchor: 0px;
+                    private property <length> previous: 0px;
+                    changed serial => {self.content-y = min(0px, self.visible-height - self.content-height);}
+                    changed content-height => {
+                        if root.at-end {self.content-y = min(0px, self.visible-height - self.content-height);}
+                        else if self.previous > 0px && self.content-height > self.previous {
+                            self.content-y = self.anchor - (self.content-height - self.previous);
+                            self.previous=0px;
+                        }
+                    }
+                    changed visible-height => {if root.at-end {self.content-y = min(0px,self.visible-height - self.content-height);}}
+                    function earlier() {
+                        if root.more && !root.busy && root.page=="chat" {
+                            root.at-end=false;
+                            self.anchor=self.content-y;
+                            self.previous=self.content-height;
+                            root.event("older","","");
+                        }
+                    }
+                    scrolled => {
+                        root.at-end = self.content-height - self.visible-height + self.content-y < 36px;
+                        if self.content-y > -70px && !root.at-end {self.earlier();}
+                    }
+                    timeline := VerticalLayout {
+                        width: history.visible-width;
+                        height: history.content-height;
+                        padding-left: 18px; padding-right: 18px; padding-top: 8px; padding-bottom: 10px;
+                        spacing: 6px;
+                        alignment: root.messages.length==0 ? center : end;
+                        if root.more: Tap {label: "Предыдущие сообщения";plain: true;clicked => {history.earlier();}}
+                        if root.messages.length == 0: VerticalLayout {
+                            alignment: center; spacing: 6px;
+                            Icon {text:"\u{e155}";font-size:64px;color:Colors.rule;height:76px;}
+                            Caption {text:"Сообщений пока нет"; font-size:16px;horizontal-alignment:center;}
+                            Caption {text:"Отправьте первое сообщение";horizontal-alignment:center;}
+                        }
+                        for m[i] in root.messages: VerticalLayout {
+                            alignment:start;
+                            if m.day != "" && (i == 0 || root.messages[i - 1].day != m.day): HorizontalLayout {
+                                padding-top:10px; padding-bottom:10px; alignment:center;
+                                Rectangle {
+                                    width: day-label.preferred-width + 20px; height:23px;
+                                    border-radius:12px;
+                                    background:Colors.rule.with-alpha(0.35);
+                                    day-label := Text {text:m.day; font-size:12px; font-weight:600; color:Colors.muted;
+                                        horizontal-alignment:center; vertical-alignment:center;}
+                                }
+                            }
+                            if !m.mine && root.group: HorizontalLayout {
+                                padding-left:10px;padding-bottom:3px;
+                                Caption {text:m.author; color:Colors.purple; font-weight:600; font-size:12px; overflow:elide;wrap:no-wrap;}
+                            }
+                            swipe := SwipeGestureHandler {
+                                enabled:!m.failed && !m.invitation && !root.busy;
+                                handle-swipe-left: true;
+                                height:bubble.height;
+                                swiped => {
+                                    if self.pressed-position.x - self.current-position.x > 52px {
+                                        root.selected=m;
+                                        root.event("reply","","");
+                                        composer.focus();
+                                    }
+                                }
+                                if self.swiping: Icon {text:"\u{e528}"; color:Colors.purple; width:42px;x:parent.width - self.width;}
+                                bubble := Rectangle {
+                                    private property <bool> reveal;
+                                    private property <string> message-key:m.key + m.version;
+                                    changed message-key => {self.reveal=false;}
+                                    private property <color> foreground: m.mine ? Colors.on-accent : Colors.ink;
+                                    width: min(history.visible-width * 0.72, max(76px,
+                                        m.files.length > 0 || m.invitation || m.quote != "" || m.forwarded != "" ? 280px : max(m.failed ? 210px : 0px, body.preferred-width + 30px)));
+                                    x: (m.mine ? parent.width - self.width : 0px) - (swipe.swiping ? clamp(swipe.pressed-position.x - swipe.current-position.x,0px,70px) : 0px);
+                                    height: contents.preferred-height;
+                                    background: m.mine ? Colors.purple : Colors.rule.mix(Colors.bg,0.68);
+                                    border-top-left-radius:18px;border-top-right-radius:18px;
+                                    border-bottom-left-radius:m.mine ? 18px : 4px;
+                                    border-bottom-right-radius:m.mine ? 4px : 18px;
+                                    accessible-role:button;
+                                    accessible-label: m.author + " " + (m.spoiler && !self.reveal ? "Спойлер" : m.body) + " " + m.stamp + " " + m.status;
+                                    accessible-action-default => {self.menu();}
+                                    function menu() {
+                                        if !root.busy && !m.invitation {root.selected=m;root.show("actions");}
+                                    }
+                                    hold := Timer {
+                                        interval: 500ms;running:false;
+                                        triggered => {self.running=false;bubble.menu();}
+                                    }
+                                    hit := TouchArea {
+                                        enabled:!m.invitation;
+                                        pointer-event(e) => {
+                                            hold.running=e.kind==PointerEventKind.down && e.button==PointerEventButton.left;
+                                            if e.kind==PointerEventKind.down && e.button==PointerEventButton.right {bubble.menu();}
+                                        }
+                                        moved => {if abs(self.mouse-y - self.pressed-y)>8px || abs(self.mouse-x - self.pressed-x)>8px {hold.running=false;}}
+                                        clicked => {
+                                            if m.spoiler && !bubble.reveal {bubble.reveal=true;}
+                                            else {bubble.menu();}
+                                        }
+                                    }
+                                    contents := VerticalLayout {
+                                        padding-left: 14px; padding-right: 14px; padding-top: 10px; padding-bottom: 9px;spacing:4px;
+                                        if m.quote!="" || m.quote-author!="": Rectangle {
+                                            border-radius:6px; height:45px;
+                                            background:bubble.foreground.with-alpha(0.11);
+                                            Rectangle {x:0px;width:3px;background:m.mine ? Colors.on-accent : Colors.purple;}
+                                            VerticalLayout {
+                                                padding-left:10px;padding-right:6px;alignment:center;
+                                                Caption {text:m.quote-author; color:m.mine ? Colors.on-accent : Colors.purple; font-size:11px;font-weight:700;overflow:elide;wrap:no-wrap;}
+                                                Caption {text:m.quote; color:bubble.foreground;font-size:12px;overflow:elide;wrap:no-wrap;}
+                                            }
+                                        }
+                                        if m.forwarded!="": HorizontalLayout {
+                                            spacing:4px;
+                                            Icon {width:16px;font-size:14px;text:"\u{e2c4}";color:bubble.foreground;}
+                                            Caption {text:"Переслано от " + m.forwarded;font-size:11px;font-weight:600;color:bubble.foreground;overflow:elide;wrap:no-wrap;}
+                                        }
+                                        for file in m.files: Rectangle {
+                                            height:42px;background:bubble.foreground.with-alpha(0.12);border-radius:8px;
+                                            HorizontalLayout {spacing:6px; padding:6px;
+                                                Icon {text:"\u{f05b}";font-size:19px;width:22px;color:bubble.foreground;}
+                                                Caption {text:file.title;color:bubble.foreground;wrap:no-wrap;overflow:elide;}
+                                            }
+                                            accessible-role:button;
+                                            accessible-label:"Сведения о файле " + file.title;
+                                            accessible-action-default => {if m.failed {bubble.menu();} else {root.event("file-info",m.key,file.key);}}
+                                            TouchArea {enabled:!root.busy;clicked => {if m.failed {bubble.menu();} else {root.event("file-info",m.key,file.key);}} }
+                                        }
+                                        body := StyledText {
+                                            default-color:bubble.foreground;
+                                            text:bubble.reveal ? m.styled : m.masked;
+                                            link-color:bubble.foreground;
+                                            default-font-size:14px;
+                                            link-clicked(link)=>{
+                                                if !root.busy {
+                                                    root.selected=m;
+                                                    root.show("actions");
+                                                    root.input=link;
+                                                }
+                                            }
+                                        }
+                                        if m.invitation: Tap {label:"Принять";clicked => {root.respond(m.key,true);}}
+                                        if m.invitation: Tap {label:"Отклонить";clicked => {root.respond(m.key,false);}}
+                                        HorizontalLayout {
+                                            alignment:start; spacing:4px; height:14px;
+                                            if m.edited: Icon {text:"\u{f00d}";font-size:12px;color:bubble.foreground.with-alpha(0.75);width:12px;}
+                                            Text {text:m.stamp;vertical-alignment:center;font-size:10px;color:bubble.foreground.with-alpha(0.8);}
+                                            if m.icon!="": Icon {text:m.icon;font-size:14px;color:bubble.foreground;width:14px;}
+                                            if m.failed: Text {text:m.expired ? "Нет подтверждения" : m.status;font-size:11px;color:bubble.foreground;vertical-alignment:center;}
+                                        }
+                                    }
+                                }
+                            }
+                            for row in m.buttons: HorizontalLayout {
+                                padding-top:4px;spacing:4px;
+                                for btn in row: Tap {
+                                    label:btn.title;enabled:!m.mine && !m.failed && !root.busy;
+                                    clicked=>{root.event("callback",m.key,btn.key + "," + m.revision + "," + m.version);}
+                                }
+                            }
+                        }
+                    }
+                }
+                if !root.at-end: HorizontalLayout {
+                    alignment:center;
+                    Tap {label:root.active-unread>0?"К новым сообщениям · "+root.active-unread:"К новым сообщениям";glyph:"\u{e097}";clicked => {root.at-end=true;root.scroll-serial+=1;}}
+                }
+                if root.batch-progress!="": HorizontalLayout {
+                    padding-left:12px; padding-right:8px;
+                    Caption {text:root.batch-progress;horizontal-stretch:1;overflow:elide;wrap:no-wrap;}
+                    Tap {label:"Остановить";plain:true;clicked=>{root.event("stop-batch","","");}}
+                }
+                if root.attachments.length > 0 && root.editing == "": ScrollView {
+                    height:52px; content-width:files.preferred-width; vertical-scrollbar-policy:always-off; horizontal-scrollbar-policy:always-off;
+                    files := HorizontalLayout {
+                        spacing:6px; padding:6px;
+                        for file in root.attachments: Rectangle {
+                            width:min(240px,file-name.preferred-width + 66px);
+                            height:40px; border-radius:20px; background:Colors.wash;
+                            file-name := Caption {text:file.title;x:14px;width:parent.width - 54px;overflow:elide;wrap:no-wrap;color:Colors.ink;}
+                            TouchArea {clicked => {root.event("check-files","","");}}
+                            GlyphButton {width:40px;height:40px;x:parent.width - 40px;glyph:"\u{e16a}";label:"Убрать файл";
+                                clicked=>{root.event("remove-file",file.key,"");}}
+                        }
+                    }
+                }
+                if root.reply != "" || root.editing != "": HorizontalLayout {
+                    padding-left: 52px;padding-right: 10px;padding-bottom:4px;
+                    Rectangle {
+                        height:48px; border-radius:8px; background:Colors.rule.with-alpha(0.25);
+                        Rectangle {x:0px;width:3px;background:Colors.purple;}
+                        HorizontalLayout {padding-left:12px;
+                            VerticalLayout {alignment:center;horizontal-stretch:1;
+                                Caption {text:root.editing!="" ? "Редактирование" : "Ответ";font-size:12px;font-weight:700;color:Colors.purple;}
+                                Caption {text:root.reply-title;font-size:12px;overflow:elide;wrap:no-wrap;}
+                            }
+                            GlyphButton {glyph:"\u{e16a}";label:"Отменить"; clicked => {root.event("cancel-edit","","");}}
+                        }
+                    }
+                }
+                Rectangle {height:1px;background:Colors.rule.with-alpha(0.4);}
+                HorizontalLayout {
+                    padding-left:6px; padding-right:8px; padding-top:8px; padding-bottom:12px;
+                    GlyphButton {glyph:"\u{e0b1}";label:"Прикрепить файл";enabled:root.editing=="" && !root.busy;clicked=>{root.event("pick","","");}}
+                    GlyphButton {glyph:"\u{f019}";label:"Стикеры";clicked=>{root.show("stickers");}}
+                    Rectangle {
+                        horizontal-stretch:1;
+                        min-width:56px;
+                        height:max(46px,min(root.height < 500px ? 68px : 120px, composer.preferred-height + 22px));
+                        background:Colors.rule.with-alpha(0.24);
+                        border-radius:23px;
+                        if root.draft=="": Text {
+                            text:"Введите сообщение…";font-size:15px; color:Colors.muted;
+                            x:14px; width:parent.width - 22px;vertical-alignment:center;overflow:elide;
+                        }
+                        editor := ScrollView {
+                            x:14px;y:10px;width:parent.width - 28px;height:parent.height - 20px;
+                            horizontal-scrollbar-policy:always-off;vertical-scrollbar-policy:always-off;
+                            content-width:self.visible-width; content-height:max(self.visible-height,composer.preferred-height);
+                            composer := TextInput {
+                                text <=> root.draft;
+                                color:Colors.ink; font-size:16px;
+                                enabled:root.page=="chat" && !root.discarding;
+                                read-only:root.busy && root.batch-progress=="";
+                                single-line:false; wrap:word-wrap;
+                                vertical-alignment:center;
+                                accessible-label:"Введите сообщение…";
+                                key-pressed(e) => {
+                                    if e.text==Key.Return && !e.modifiers.control && !e.modifiers.meta && !e.modifiers.alt
+                                        && root.send-on-enter != e.modifiers.shift && self.preedit-text=="" {
+                                        if !e.repeat {root.send();}
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                                cursor-position-changed(pos) => {
+                                    if pos.y + editor.content-y < 0px {editor.content-y=-pos.y;}
+                                    else if pos.y + editor.content-y > editor.visible-height - 20px {
+                                        editor.content-y=min(0px,max(editor.visible-height - editor.content-height,editor.visible-height - pos.y - 20px));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {width:6px;}
+                    Rectangle {
+                        width:46px; height:46px;border-radius:23px;
+                        background:send-button.enabled ? Colors.purple : Colors.rule.with-alpha(0.4);
+                        send-button := GlyphButton {
+                            width:46px;height:46px;glyph: root.editing != "" ? "\u{e1f6}" : "\u{e571}";
+                            label:root.editing != "" ? "Сохранить изменения" : "Отправить сообщение";
+                            tint:self.enabled ? Colors.on-accent : Colors.ink;
+                            enabled:!root.busy && (root.draft != "" || root.file-name != "");
+                            clicked=>{root.send();}
+                        }
+                    }
+                }
+            }
+            if root.discarding: Rectangle {
+                background:#0005;
+                TouchArea {clicked => {root.discarding=false;}}
+                Rectangle {
+                    width:min(parent.width - 32px,330px);height:138px;border-radius:24px;
+                    x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
+                    background:Colors.surface;
+                    VerticalLayout {
+                        padding:20px;spacing:16px;
+                        Heading {text:"Сбросить черновик?";font-size:19px;}
+                        HorizontalLayout {
+                            alignment:end;
+                            Tap {label:"Отмена";plain:true;clicked=>{root.discarding=false;}}
+                            Tap {label:"Сбросить";plain:true;danger:true;clicked=>{root.discarding=false;root.event("discard-draft","","");}}
+                        }
+                    }
+                }
+            }
+            if root.page == "attachment": Rectangle {
+                background:#0005;
+                TouchArea {clicked=>{root.back();}}
+                sheet := Rectangle {
+                    width:min(parent.width,560px);height:min(264px,parent.height);
+                    x:(parent.width - self.width)/2;y:parent.height - self.height;
+                    background:Colors.surface;border-radius:22px;
+                    property <bool> ready:root.file-info.badge=="ready";
+                    property <bool> active:root.file-info.badge=="downloading";
+                    property <bool> retry:root.file-info.badge=="cancelled" || root.file-info.badge=="stopped"
+                        || root.file-info.badge=="expired" || root.file-info.badge=="failed";
+                    Timer {
+                        interval:2s;
+                        running:sheet.active && root.online && root.downloads-foreground && !root.busy;
+                        triggered=>{root.event("downloads-poll","","");}
+                    }
+                    TouchArea {}
+                    Rectangle {x:(parent.width - self.width)/2;y:10px;width:36px;height:4px;border-radius:2px;background:Colors.rule;}
+                    ScrollView {
+                        x:0px;y:20px;width:parent.width;height:parent.height - 20px;
+                        horizontal-scrollbar-policy:always-off;
+                        VerticalLayout {
+                            padding-left:20px;padding-right:20px;padding-bottom:16px;spacing:10px;alignment:start;
+                            HorizontalLayout {
+                                spacing:6px;
+                                Icon {text:"\u{f12d}";width:24px;color:Colors.purple;}
+                                Heading {text:root.file-info.title;horizontal-stretch:1;font-size:17px;}
+                                GlyphButton {glyph:"\u{e514}";label:"Обновить";enabled:!root.busy;
+                                    clicked=>{root.event("file-info",root.file-message,root.file-info.key);}}
+                                GlyphButton {glyph:"\u{e16a}";label:"Закрыть";enabled:!root.busy;clicked=>{root.back();}}
+                            }
+                            Caption {
+                                text:sheet.ready ? "Файл на устройстве" : sheet.active ? "Загрузка" :
+                                    root.file-info.badge=="cancelled" ? "Загрузка отменена" : root.file-info.note;
+                                color:sheet.ready ? Colors.success : Colors.ink;font-size:15px;
+                            }
+                            if sheet.active: Rectangle {
+                                height:5px;border-radius:3px;background:Colors.wash;
+                                Rectangle {x:0px;width:parent.width * (root.file-info.count.to-float() / 100);border-radius:3px;background:Colors.purple;}
+                            }
+                            if sheet.active: Caption {text:root.file-info.note;}
+                            if sheet.ready || sheet.active || sheet.retry: Tap {
+                                label:sheet.ready ? "Сохранить копию" : sheet.retry ? "Скачать снова" : "Отменить загрузку";
+                                glyph:sheet.ready ? "\u{e551}" : sheet.retry ? "\u{e514}" : "\u{e16a}";
+                                primary:!sheet.active;enabled:!root.busy;
+                                clicked=>{root.event(sheet.ready ? "export" : sheet.retry ? "file-retry" : "file-cancel",root.file-message,root.file-info.key);}
+                            }
+                        }
+                    }
+                }
+            }
+            if root.page == "actions": Rectangle {
+                background:#0004;
+                TouchArea {clicked=>{root.back();}}
+                Rectangle {
+                    x:root.selected.mine ? parent.width - self.width - 16px : 16px;
+                    y:(parent.height - self.height)/2;
+                    width:min(parent.width - 32px,277px);
+                    height:min(parent.height - 36px,options.preferred-height);
+                    border-radius:16px; background:Colors.surface;
+                    drop-shadow-blur:12px;drop-shadow-offset-y:3px;drop-shadow-color:#0003;
+                    ScrollView {
+                        horizontal-scrollbar-policy:always-off;
+                        options := VerticalLayout {
+                            padding:10px;alignment:start;
+                            if root.input!="": Caption {text:root.input; horizontal-alignment:center;}
+                            if root.input.starts-with("huginn://peer/"): Tap {
+                                label:"Открыть чат";glyph:"\u{e155}";plain:true;
+                                clicked=>{root.event("resolve",root.input,"");}
+                            }
+                            if root.input!="": Tap {
+                                label:"Скопировать ссылку";glyph:"\u{ef7f}";plain:true;
+                                clicked=>{root.event("copy",root.input,"");root.page="chat";root.input="";}
+                            }
+                            if root.selected.status!="": Caption {text:root.selected.status; color:root.selected.failed ? Colors.red : Colors.muted;horizontal-alignment:center;}
+                            if root.selected.editable: Tap {label:"Редактировать";glyph:"\u{f00d}";plain:true;clicked=>{root.event("edit","","");composer.focus();}}
+                            if root.selected.body!="": Tap {label:"Скопировать текст";glyph:"\u{ef7f}";plain:true;clicked=>{root.back();root.event("copy",root.selected.body,"");}}
+                            if !root.selected.failed: Tap {label:"Ответить";glyph:"\u{e528}";plain:true;clicked=>{root.event("reply","","");composer.focus();}}
+                            if !root.selected.failed: Tap {label:"Переслать";glyph:"\u{e2c4}";plain:true;clicked=>{root.event("choose-forward","","");}}
+                            if !root.selected.failed && root.selected.body!="": Tap {label:"Создать стикер";glyph:"\u{ee49}";plain:true;clicked=>{root.event("sticker",root.selected.body,"");}}
+                            if root.selected.failed: Tap {label:"Переотправить";glyph:"\u{e514}";plain:true;clicked=>{root.event("retry",root.selected.key,"");root.show("chat");}}
+                            if root.selected.failed: Tap {label:"Удалить";glyph:"\u{e1bb}";danger:true;plain:true;clicked=>{root.event("discard",root.selected.key,"");root.show("chat");}}
+                        }
+                    }
+                }
+            }
+        }
+        if root.page == "manage": VerticalLayout {
+            Nav {title: root.chat-title;back => {root.back();}}
+            ScrollView {horizontal-scrollbar-policy:always-off;
+                VerticalLayout {spacing:10px;padding:18px;alignment:start;
+                    if root.group: Caption {text:"Выберите контакт или вставьте ссылку на пир.";font-size:15px;}
+                    if root.active != "__saved_messages__": Entry {hint:root.group ? "Ссылка на контакт" : "Имя контакта";value <=> root.input;}
+                    if root.group && (root.android || root.ios): Tap {label: "Сканировать QR-код";enabled:!root.busy;clicked => {root.event("scan","","");}}
+                    if root.active != "__saved_messages__": Tap {label:root.group ? "Пригласить" : "Сохранить имя";primary:true;enabled:!root.busy;
+                        clicked => {root.event(root.group ? "invite" : "rename",root.input,"");}}
+                    if root.group && root.contacts.length>0:VerticalLayout {
+                        alignment:start;spacing:4px;
+                        for contact in root.contacts:ChatRow {item:contact;clicked=>{root.input=contact.key;}}
+                    }
+                    if !root.deleting: Tap {label:"Удалить переписку";danger:true;plain:true;clicked => {root.deleting=true;}}
+                    if root.deleting: Caption {text:"История будет удалена на этом устройстве. Отменить удаление нельзя.";}
+                    if root.deleting: Tap {label:"Подтвердить удаление";danger:true;clicked => {root.event("delete","","");}}
+                }
+            }
+        }
+        if root.page == "stickers": VerticalLayout {
+            Nav {
+                title:root.sticker-action == "sort" ? "Порядок папок" : root.sticker-action == "new" ? "Новая папка" :
+                    root.sticker-action == "add" ? "Создать стикер" : root.sticker-action == "edit" ? "Изменить стикер" :
+                    root.sticker-action == "move" ? "Переместить в папку" : root.sticker-action == "merge" ? "Удалить папку" : "Стикеры";
+                note:root.sticker-action == "" ? root.category : "";
+                action:root.sticker-action == "" ? "Папки" : "";
+                more => {root.sticker-form("sort",-1,"");}
+                back => {root.back();}
+            }
+            if root.sticker-action == "": VerticalLayout {
+                ScrollView {
+                    content-width: cats.preferred-width; height:56px;
+                    vertical-scrollbar-policy:always-off; horizontal-scrollbar-policy:always-off;
+                    cats := HorizontalLayout {
+                        spacing:6px; padding-left:12px; padding-right:12px;
+                        for cat in root.categories: Rectangle {
+                            height:48px; width:max(70px,label.preferred-width + 28px);
+                            private property <bool> held;
+                            label := Text {
+                                text:cat.title; color:root.category == cat.key ? Colors.purple : Colors.muted;
+                                font-size:15px; font-weight:500; vertical-alignment:center; horizontal-alignment:center;
+                            }
+                            if root.category == cat.key: Rectangle {height:3px; y:parent.height - 3px; background:Colors.purple; border-radius:2px;}
+                            tab := TouchArea {
+                                enabled:!root.busy;
+                                clicked => {if !parent.held {root.event("category",cat.key,"");}}
+                                pointer-event(e) => {
+                                    if e.kind == PointerEventKind.down {
+                                        parent.held=false;
+                                        if e.button==PointerEventButton.right {parent.held=true; root.event("category",cat.key,""); root.sticker-form("folder",-1,"");}
+                                    }
+                                }
+                            }
+                            Timer {interval:500ms; running:tab.pressed && !parent.held && abs(tab.mouse-x - tab.pressed-x)<10px;
+                                triggered => {parent.held=true; root.event("category",cat.key,""); root.sticker-form("folder",-1,"");}}
+                        }
+                    }
+                }
+                if root.stickers.length == 0: Caption {text:"В этой папке пока нет стикеров";horizontal-alignment:center; height:64px;}
+                ListView {
+                    horizontal-scrollbar-policy:always-off;
+                    for s[i] in root.stickers: Rectangle {
+                        height:max(54px,art.preferred-height + 18px); background:sticker-hit.pressed ? Colors.wash : transparent;
+                        HorizontalLayout {
+                            padding-left:12px; padding-right:8px;
+                            sticker-body := Rectangle {
+                                private property <bool> held;
+                                accessible-role:button; accessible-label:s.title;
+                                horizontal-stretch:1;
+                                art := Text {
+                                    text:s.title; font-size:19px; color:Colors.ink; wrap:word-wrap;
+                                    vertical-alignment:center; horizontal-alignment:center;
+                                }
+                                sticker-hit := TouchArea {
+                                    enabled:!root.busy;
+                                    clicked => {
+                                        if !sticker-body.held {
+                                            if root.source-page=="settings" {root.sticker-form("edit",i,s.title);}
+                                            else if root.editing!="" {root.draft+=s.title; root.show("chat");}
+                                            else {root.event("send-sticker",s.title,"");}
+                                        }
+                                    }
+                                    pointer-event(e) => {
+                                        if e.kind==PointerEventKind.down {
+                                            sticker-body.held=false;
+                                            if e.button==PointerEventButton.right {sticker-body.held=true;root.sticker-form("menu",i,s.title);}
+                                        }
+                                    }
+                                }
+                            }
+                            GlyphButton {glyph:"\u{e404}";label:"Действия со стикером";clicked => {root.sticker-form("menu",i,s.title);}}
+                        }
+                        Timer {interval:500ms; running:sticker-hit.pressed && !sticker-body.held && abs(sticker-hit.mouse-y - sticker-hit.pressed-y)<10px;
+                            triggered=>{sticker-body.held=true;root.sticker-form("menu",i,s.title);}}
+                    }
+                }
+                HorizontalLayout {
+                    padding:12px; spacing:8px;
+                    Tap {label:"Новая папка"; clicked=>{root.sticker-form("new",-1,"");}}
+                    Tap {label:"Новый стикер";primary:true;clicked=>{root.sticker-form("add",-1,"");}}
+                }
+            }
+            if root.sticker-action!="": ScrollView {
+                horizontal-scrollbar-policy:always-off;
+                VerticalLayout {
+                    padding:16px;spacing:10px;alignment:start;
+                    if root.sticker-action=="sort": VerticalLayout {
+                        spacing:6px;
+                        for cat[i] in root.categories: HorizontalLayout {
+                            Tap {label:cat.title; plain:root.category!=cat.key; horizontal-stretch:1;
+                                clicked=>{root.event("category",cat.key,"");root.sticker-action="";}}
+                            GlyphButton {glyph:"\u{e0a0}";label:"Вверх";enabled:i>0;clicked=>{root.event("pack-up",cat.key,"");}}
+                            GlyphButton {glyph:"\u{e097}";label:"Вниз";enabled:i+1 < root.categories.length; clicked=>{root.event("pack-down",cat.key,"");}}
+                            GlyphButton {glyph:"\u{e1bb}";tint:Colors.red;label:"Удалить папку";clicked=>{root.event("category",cat.key,"");root.sticker-form("merge",-1,"");}}
+                        }
+                        Tap {label:"Новая папка";clicked=>{root.sticker-form("new",-1,"");}}
+                    }
+                    if root.sticker-action=="folder": VerticalLayout {
+                        spacing:8px;
+                        Heading {text:root.category;}
+                        Tap {label:"Сортировать папки"; clicked=>{root.sticker-form("sort",-1,"");}}
+                        Tap {label:"Удалить папку"; danger:true;clicked=>{root.sticker-form("merge",-1,"");}}
+                    }
+                    if root.sticker-action=="menu" || root.sticker-action=="delete" || root.sticker-action=="move": Caption {
+                        text:root.sticker-edit; color:Colors.ink; horizontal-alignment:center; font-size:19px;
+                    }
+                    if root.sticker-action=="menu": VerticalLayout {
+                        spacing:8px;
+                        Tap {label:"Редактировать";clicked=>{root.sticker-action="edit";}}
+                        Tap {label:"Переместить в папку";clicked=>{root.sticker-form("move",root.sticker-index,root.sticker-edit);}}
+                        Tap {label:"Удалить стикер";danger:true;clicked=>{root.sticker-action="delete";}}
+                    }
+                    if root.sticker-action=="delete": Tap {label:"Удалить стикер?"; danger:true;clicked=>{root.event("pack-delete","","");}}
+                    if root.sticker-action=="add" || root.sticker-action=="edit": Rectangle {
+                        height:112px; background:Colors.surface; border-color:Colors.rule; border-width:1px; border-radius:12px;
+                        TextInput {
+                            x:12px; y:8px; width:parent.width - 24px; height:parent.height - 16px;
+                            text <=> root.sticker-edit; accessible-label:"Текст стикера";
+                            font-size:18px; color:Colors.ink; wrap:word-wrap; single-line:false;
+                        }
+                    }
+                    if root.sticker-action=="merge": Caption {text:"Куда переместить стикеры из папки «" + root.category + "»?";font-size:16px;}
+                    if root.sticker-action=="add" || root.sticker-action=="move" || root.sticker-action=="merge": ScrollView {
+                        height:48px; content-width:targets.preferred-width;
+                        horizontal-scrollbar-policy:always-off;vertical-scrollbar-policy:always-off;
+                        targets := HorizontalLayout {
+                            spacing:6px;
+                            Tap {label:"+ Папка";primary:root.sticker-create;clicked=>{root.sticker-create=true;}}
+                            for cat in root.categories: Tap {
+                                label:cat.title;primary:!root.sticker-create && root.sticker-target==cat.key;
+                                enabled:root.sticker-action=="add" || root.category!=cat.key;
+                                clicked=>{root.sticker-create=false;root.sticker-target=cat.key;}
+                            }
+                        }
+                    }
+                    if !root.sticker-create && (root.sticker-action=="add" || root.sticker-action=="move" || root.sticker-action=="merge"): Caption {
+                        text:"Выбрана папка «" + root.sticker-target + "»";
+                    }
+                    if root.sticker-create: Entry {hint:"Название папки";value <=> root.sticker-new-name;}
+                    if root.sticker-action=="add" || root.sticker-action=="edit" || root.sticker-action=="new" || root.sticker-action=="merge" || root.sticker-action=="move": Tap {
+                        label:root.sticker-action=="merge" ? "Перенести и удалить папку" : root.sticker-action=="move" ? "Переместить" : "Сохранить";
+                        primary:true;enabled:!root.busy;clicked=>{root.event("pack-" + root.sticker-action,"","");}
+                    }
+                    if root.sticker-action=="merge": Tap {label:"Удалить вместе со стикерами";danger:true;plain:true;clicked=>{root.event("pack-drop","","");}}
+                    Tap {label:root.sticker-action=="sort" ? "Готово" : "Отмена";plain:true;clicked=>{root.back();}}
+                }
+            }
+        }
+        if root.notice != "" || (root.busy && root.page != "chat"): Rectangle {
+            height: min(96px, info.preferred-height + 22px);background: Colors.wash;
+            info := Caption {x: 14px;width:parent.width - 54px;text: root.notice != "" ? root.notice : "Выполняется…";color: Colors.ink;overflow: elide;}
+            Tap {x:parent.width - 44px;width:44px;label:"×";size:19px;plain:true;clicked => {root.notice="";}}
+        }
+    }
+    if root.context-menu:Rectangle {
+        background:#00000060;
+        TouchArea {clicked=>{if !root.busy {root.back();}}}
+        Rectangle {
+            width:min(360px,parent.width - 32px);x:(parent.width - self.width)/2;
+            height:min(parent.height - root.safe-area-insets.top - root.safe-area-insets.bottom - 24px,menu-body.preferred-height);
+            y:(parent.height - self.height)/2;
+            border-radius:24px;background:Colors.surface;clip:true;
+            TouchArea {}
+            ScrollView {horizontal-scrollbar-policy:always-off;
+                menu-body:=VerticalLayout {padding:18px;spacing:6px;alignment:start;
+                    Heading {text:root.context-action=="delete"?"Удалить чат?":root.context-row.title;font-size:20px;}
+                    if root.context-action=="" && !root.context-row.group && root.context-row.key!="__saved_messages__":Tap {
+                        label:"Переименовать пир";glyph:"\u{f00d}";plain:true;clicked=>{root.context-action="rename";root.input=root.context-row.title;}
+                    }
+                    if root.context-action=="":Tap {label:"Добавить в папки";glyph:"\u{f091}";plain:true;clicked=>{root.context-action="folders";}}
+                    if root.context-action=="" && root.context-row.key!="__saved_messages__":Tap {
+                        label:"Удалить чат";glyph:"\u{e1bb}";danger:true;plain:true;clicked=>{root.context-action="delete";}
+                    }
+                    if root.context-action=="rename":Entry {hint:"Имя контакта";value <=> root.input;}
+                    if root.context-action=="rename":Tap {label:"Сохранить";primary:true;clicked=>{root.event("rename-chat",root.context-row.key,root.input);}}
+                    if root.context-action=="delete":Caption {text:"История чата «"+root.context-row.title+"» будет удалена с устройства. Новое сообщение вернёт чат в список.";font-size:15px;}
+                    if root.context-action=="delete":Tap {label:"Удалить";danger:true;clicked=>{root.event("delete-chat",root.context-row.key,"");}}
+                    if root.context-action=="folders":VerticalLayout {spacing:6px;alignment:start;
+                        for folder in root.context-folders:Tap {label:folder.title;clicked=>{root.event("folder-chat",folder.key,root.context-row.key);}}
+                        Entry {hint:"Новая папка";value <=> root.input;}
+                        Tap {label:"Создать и добавить";enabled:root.input!="";clicked=>{root.event("new-folder",root.input,root.context-row.key);}}
+                    }
+                    if root.notice!="":Caption {text:root.notice;color:Colors.red;}
+                    Tap {label:root.context-action=="folders"?"Готово":"Отмена";plain:true;clicked=>{root.back();}}
+                }
+            }
+        }
+    }
+    // TextInput uses the native platform clipboard, including on mobile.
+    clipboard := TextInput {width:0px;height:0px;visible:false;}
+    public function copy-value(value:string) {
+        clipboard.text = value;
+        clipboard.select-all();
+        clipboard.copy();
+    }
+}

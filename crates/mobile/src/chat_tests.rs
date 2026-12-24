@@ -80,6 +80,22 @@ fn composer_and_history_gestures() {
     ui.set_send_on_enter(true);
     key(&w, Key::Return.into());
     assert_eq!(rx.try_recv().unwrap(), "send");
+    // An update alert may arrive while the composer has keyboard focus.
+    ui.set_update_prompt(true);
+    render(&w, "update-composer");
+    key(&w, Key::Return.into());
+    key(&w, "x".into());
+    assert!(
+        rx.try_recv().is_err(),
+        "Enter sent a draft behind the update prompt"
+    );
+    assert_eq!(ui.get_draft(), "текст\nответ");
+    ui.set_update_open(true);
+    ui.set_update_prompt(false);
+    render(&w, "update-over-chat");
+    key(&w, Key::Return.into());
+    assert!(rx.try_recv().is_err());
+    ui.set_update_open(false);
     ui.set_draft("".into());
     render(&w, "gesture");
     let button = PointerEventButton::Left;

@@ -44,7 +44,7 @@ Package: huginn-messenger
 Version: ${version/-/~}
 Architecture: $deb_arch
 Maintainer: Huginn Messenger <noreply@github.com>
-Depends: xdg-desktop-portal, libstdc++6, libc6 (>= 2.39), libxkbcommon0, libfontconfig1, libwayland-client0 | libx11-6
+Depends: xdg-desktop-portal, xdg-utils, libnotify-bin (>= 0.8), libstdc++6, libc6 (>= 2.39), libxkbcommon0, libfontconfig1, libwayland-client0 | libx11-6
 Description: Huginn peer-to-peer messenger
 CONTROL
 dpkg-deb --build --root-owner-group "$staging" \

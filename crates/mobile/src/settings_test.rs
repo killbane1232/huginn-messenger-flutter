@@ -133,3 +133,104 @@ fn sticker_picker_and_settings_share_one_library() {
     app.tx.send(Command::End).unwrap();
     app.ui.hide().unwrap();
 }
+
+#[test]
+fn update_alert_settings_and_retry_keep_the_current_chat() -> Result<()> {
+    let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    backend::set_platform(Box::new(TestPlatform(w.clone()))).unwrap();
+    let dir = tempfile::tempdir()?;
+    let (mut app, messages) = worker(dir.path());
+    let ui = app.ui.clone_strong();
+    w.set_size(PhysicalSize::new(390, 812));
+    receive(&mut app, &messages);
+    // An automatic check finishes before login. No modal during onboarding.
+    let asset = update_service::test_asset();
+    app.checked_update(Ok(Some(asset.clone())), true);
+    assert!(!ui.get_update_prompt());
+    event(&mut app, &messages, "disconnect", "");
+    app.foreground = false;
+    event(&mut app, &messages, "create", "Саша");
+    event(&mut app, &messages, "open", SAVED_MESSAGES);
+    ui.set_draft("черновик".into());
+    assert!(!ui.get_update_prompt());
+    app.foreground = true;
+    app.present_update();
+    assert!(ui.get_update_prompt());
+    render(&w, "update-alert");
+    app.update_action("update-open");
+    assert!(!ui.get_update_prompt());
+    assert!(ui.get_updates_visible());
+    assert_eq!(ui.get_update_info().current, env!("CARGO_PKG_VERSION"));
+    assert_eq!(ui.get_update_info().version, "9.0.0");
+    render(&w, "update-direct");
+    app.installer_result(Ok(false), true);
+    assert!(ui.get_update_info().status.contains("Разрешите"));
+    assert!(!ui.get_update_info().busy);
+    app.back()?;
+    assert_eq!(ui.get_page(), "chat");
+    assert_eq!(ui.get_draft(), "черновик");
+    assert!(!ui.get_updates_visible());
+    app.checked_update(Ok(Some(asset.clone())), true);
+    assert!(!ui.get_update_prompt());
+    app.checked_update(Err(anyhow::anyhow!("Нет соединения")), true);
+    assert!(ui.get_update_info().error);
+    assert!(ui.get_update_info().version.is_empty());
+    assert!(ui.get_notice().is_empty());
+    app.page("settings");
+    ui.set_settings_section(8);
+    app.checked_update(Ok(Some(asset)), false);
+    assert!(!ui.get_update_prompt());
+    assert!(ui.get_updates_visible());
+    w.set_size(PhysicalSize::new(320, 570));
+    render(&w, "update-compact");
+    let mut info = ui.get_update_info();
+    info.busy = true;
+    info.progress = 42;
+    ui.set_update_info(info);
+    ui.set_settings_section(1);
+    w.set_size(PhysicalSize::new(1120, 800));
+    ui.set_settings_section(8);
+    render(&w, "update-progress");
+    assert_eq!(ui.get_update_info().progress, 42);
+    app.installer_result(Ok(true), true);
+    assert!(ui.get_update_info().status.contains("Установщик открыт"));
+    app.checked_update(Ok(None), false);
+    assert!(ui.get_update_info().version.is_empty());
+    render(&w, "update-latest");
+    app.submit(Command::End)?;
+    ui.hide()?;
+    Ok(())
+}
+
+#[test]
+fn update_later_survives_restart_and_only_suppresses_that_version() -> Result<()> {
+    let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    backend::set_platform(Box::new(TestPlatform(w.clone()))).unwrap();
+    let dir = tempfile::tempdir()?;
+    w.set_size(PhysicalSize::new(390, 812));
+    let asset = update_service::test_asset();
+    {
+        let (mut app, messages) = worker(dir.path());
+        receive(&mut app, &messages);
+        event(&mut app, &messages, "disconnect", "");
+        event(&mut app, &messages, "create", "Саша");
+        app.checked_update(Ok(Some(asset.clone())), true);
+        assert!(app.ui.get_update_prompt());
+        app.back()?;
+        assert!(!app.ui.get_update_prompt());
+        assert_eq!(app.ui.get_page(), "chats");
+        app.submit(Command::End)?;
+        app.ui.hide()?;
+    }
+    let (mut app, messages) = worker(dir.path());
+    receive(&mut app, &messages);
+    app.checked_update(Ok(Some(asset.clone())), true);
+    assert!(!app.ui.get_update_prompt());
+    let mut newer = asset;
+    newer.version = "9.0.1".into();
+    app.checked_update(Ok(Some(newer)), true);
+    assert!(app.ui.get_update_prompt());
+    app.submit(Command::End)?;
+    app.ui.hide()?;
+    Ok(())
+}

@@ -1,6 +1,6 @@
 slint::slint! {
     #[edition = "1.19"]
-    export {MainWindow, Row, Choice, Bubble} from "main.slint";
+    export {MainWindow, Row, Choice, Bubble, UpdateInfo} from "main.slint";
 }
 #[cfg(target_os = "android")]
 mod android;
@@ -25,6 +25,10 @@ mod profiles;
 mod qr_android;
 mod settings;
 mod storage;
+mod update_service;
+mod updates;
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "linux"))]
+use updates::open_updates;
 
 use anyhow::{ensure, Context, Result};
 use client::{field, list, Command, Snapshot};
@@ -51,6 +55,7 @@ struct App {
     picker: Option<((String, String), SharedString, bool)>,
     foreground: bool,
     focused: bool,
+    updates: updates::Monitor,
 }
 
 impl App {
@@ -63,6 +68,7 @@ impl App {
         ui.set_auto(!cfg!(target_os = "ios"));
         ui.set_ios(cfg!(target_os = "ios"));
         ui.set_busy(true);
+        let updates = updates::Monitor::new(&ui, &root);
         Self {
             ui,
             tx,
@@ -77,11 +83,16 @@ impl App {
             picker: None,
             foreground: true,
             focused: false,
+            updates,
         }
     }
     fn focus(&mut self) {
         self.ui.set_downloads_foreground(self.foreground);
-        let now = self.foreground && self.ui.get_page() == "chat" && self.ui.get_at_end();
+        let now = self.foreground
+            && self.ui.get_page() == "chat"
+            && self.ui.get_at_end()
+            && !self.ui.get_update_open()
+            && !self.ui.get_update_prompt();
         if self.focused != now {
             self.focused = now;
             let _ = self.tx.send(Command::Focus(now));
@@ -186,6 +197,9 @@ impl App {
         ));
     }
     fn back(&mut self) -> Result<()> {
+        if self.close_updates() {
+            return Ok(());
+        }
         let u = &self.ui;
         if u.get_busy() {
             return Ok(());
@@ -265,6 +279,10 @@ impl App {
         Ok(())
     }
     fn event(&mut self, kind: &str, a: String, b: String) -> Result<()> {
+        if kind.starts_with("update-") {
+            self.update_action(kind);
+            return Ok(());
+        }
         let u = &self.ui;
         if kind == "downloads-poll" {
             if self.foreground
@@ -288,6 +306,7 @@ impl App {
                 self.show_files();
             }
             self.focus();
+            self.present_update();
             return Ok(());
         }
         if kind == "step-folder" {
@@ -890,6 +909,7 @@ impl App {
         if let Err(e) = self.open_notification() {
             self.display_error(e)
         }
+        self.present_update();
     }
 }
 
@@ -907,11 +927,20 @@ fn on_ui(f: impl FnOnce(&mut App) -> Result<()>) {
 fn dispatch(f: impl FnOnce(&mut App) -> Result<()> + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || on_ui(f));
 }
-#[cfg(target_os = "ios")]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "macos",
+    target_os = "linux"
+))]
 fn foreground(active: bool) {
     dispatch(move |app| {
+        let resumed = active && !app.foreground;
         app.foreground = active;
         app.focus();
+        if resumed {
+            app.resume_updates();
+        }
         Ok(())
     });
 }
@@ -957,6 +986,7 @@ fn start(root: PathBuf) -> Result<()> {
         })
     });
     APP.set(Some(App::new(ui.clone_strong(), tx.clone(), root)));
+    let _updates = updates::start(&ui);
     #[cfg(target_os = "ios")]
     ios::observe();
     let result = ui.run();

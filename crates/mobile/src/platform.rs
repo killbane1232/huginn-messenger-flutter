@@ -1,5 +1,7 @@
 #[cfg(target_os = "android")]
 pub use crate::android::{background, network, notify, pick, request_notifications, scan, share};
+#[cfg(target_os = "android")]
+pub use crate::android::{install_update, notify_update, update_dir};
 #[cfg(target_os = "ios")]
 pub use crate::ios::{data_root, notify, pick, request_notifications, scan, share};
 #[cfg(not(target_os = "android"))]
@@ -29,8 +31,20 @@ pub fn data_root() -> anyhow::Result<std::path::PathBuf> {
     };
     Ok(home.join(".huginn-rust"))
 }
+#[cfg(target_os = "macos")]
+pub use desktop::{init_update_notifications, open_security_settings};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub use desktop::{pick, share};
+pub use desktop::{install_update, notify_update, pick, share, update_dir};
+
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "linux")))]
+pub fn update_dir() -> anyhow::Result<std::path::PathBuf> {
+    anyhow::bail!("Обновление на этой платформе недоступно")
+}
+
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "linux")))]
+pub fn install_update(_: &std::path::Path) -> anyhow::Result<bool> {
+    anyhow::bail!("Обновление на этой платформе недоступно")
+}
 
 #[cfg(not(any(
     target_os = "ios",
@@ -73,6 +87,97 @@ mod desktop {
         os::unix::fs::{DirBuilderExt, OpenOptionsExt},
         path::{Path, PathBuf},
     };
+
+    #[cfg(target_os = "macos")]
+    pub use mac::{init_update_notifications, notify_update, open_security_settings};
+
+    pub fn update_dir() -> Result<PathBuf> {
+        private_cache(&super::data_root()?.join("updates"))
+    }
+
+    fn private_cache(dir: &Path) -> Result<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let meta = dir.symlink_metadata()?;
+        ensure!(
+            meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
+            "Небезопасный каталог обновлений"
+        );
+        Ok(std::path::absolute(dir)?)
+    }
+
+    fn check_package(dir: &Path, path: &Path) -> Result<()> {
+        let extension = if cfg!(target_os = "macos") {
+            "pkg"
+        } else {
+            "deb"
+        };
+        ensure!(
+            path.parent() == Some(dir) && path.extension().is_some_and(|ext| ext == extension),
+            "Неверный путь к пакету обновления"
+        );
+        let meta = path.symlink_metadata()?;
+        ensure!(
+            meta.is_file() && meta.len() > 0,
+            "Пакет обновления недоступен"
+        );
+        Ok(())
+    }
+
+    // Called on the download worker after the caller has verified the digest.
+    // Keep the package on disk: the installer can continue reading it.
+    pub fn install_update(path: &Path) -> Result<bool> {
+        check_package(&update_dir()?, path)?;
+        #[cfg(target_os = "macos")]
+        mac::install(path)?;
+        #[cfg(target_os = "linux")]
+        {
+            let status = std::process::Command::new("xdg-open")
+                .arg(path)
+                .status()
+                .context("Не удалось запустить xdg-open")?;
+            ensure!(
+                status.success(),
+                "Не удалось открыть установщик. Откройте пакет вручную: {}",
+                path.display()
+            );
+        }
+        Ok(true)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn notify_update(version: &str) -> Result<()> {
+        use std::process::{Command, Stdio};
+        let child = Command::new("notify-send")
+            .args([
+                "--app-name=Huginn Messenger",
+                "--icon=/opt/huginn-messenger/data/icon.png",
+                "--action=default=Открыть обновления",
+                "--expire-time=15000",
+                "Доступно обновление",
+            ])
+            .arg(format!(
+                "Доступна версия Huginn {version}. Нажмите, чтобы открыть обновления в настройках."
+            ))
+            .stdout(Stdio::piped())
+            .spawn()
+            .context("Не удалось запустить notify-send")?;
+        // --action keeps notify-send alive until the user clicks or dismisses
+        // the notification. Don't stall update checks while waiting for it.
+        std::thread::Builder::new()
+            .name("huginn-update-notice".into())
+            .spawn(move || {
+                if let Ok(output) = child.wait_with_output() {
+                    if output.status.success() && output.stdout.trim_ascii() == b"default" {
+                        crate::open_updates();
+                    }
+                }
+            })?;
+        Ok(())
+    }
 
     // Access to a selected document can end with the native dialog or the
     // current process. Keep a private local copy for offline sends and retries.
@@ -255,9 +360,53 @@ mod desktop {
             os::unix::ffi::OsStrExt,
         };
 
+        #[link(name = "UserNotifications", kind = "framework")]
         extern "C" {
             fn huginn_macos_pick(multiple: c_int);
             fn huginn_macos_save(source: *const c_char);
+            fn huginn_macos_install(source: *const c_char) -> c_int;
+            fn huginn_macos_open_security_settings() -> c_int;
+            fn huginn_macos_init_update_notifications();
+            fn huginn_macos_notify_update(version: *const c_char) -> c_int;
+        }
+
+        pub fn install(source: &Path) -> Result<()> {
+            let path = CString::new(source.as_os_str().as_bytes())?;
+            // SAFETY: AppKit copies the path before dispatching to the main queue.
+            let opened = unsafe { huginn_macos_install(path.as_ptr()) };
+            ensure!(
+                opened != 0,
+                "macOS не открыла установщик. Проверьте раздел «Конфиденциальность и безопасность» в Системных настройках."
+            );
+            Ok(())
+        }
+
+        pub fn open_security_settings() -> Result<()> {
+            // SAFETY: invoked from the UI thread, no borrowed data.
+            let opened = unsafe { huginn_macos_open_security_settings() };
+            ensure!(
+                opened != 0,
+                "Откройте «Системные настройки» → «Конфиденциальность и безопасность»"
+            );
+            Ok(())
+        }
+
+        pub fn init_update_notifications() {
+            // SAFETY: sets the system delegate on the UI thread.
+            unsafe { huginn_macos_init_update_notifications() };
+        }
+
+        pub fn notify_update(version: &str) -> Result<()> {
+            let version = CString::new(version)?;
+            // SAFETY: the adapter copies the version before returning.
+            let sent = unsafe { huginn_macos_notify_update(version.as_ptr()) };
+            ensure!(sent != 0, "Уведомления об обновлениях недоступны");
+            Ok(())
+        }
+
+        #[no_mangle]
+        extern "C" fn huginn_macos_open_updates() {
+            let _ = std::panic::catch_unwind(crate::open_updates);
         }
 
         pub fn pick(multiple: bool) {
@@ -299,6 +448,34 @@ mod desktop {
     mod tests {
         use super::*;
         use std::os::unix::fs::{symlink, PermissionsExt};
+
+        #[test]
+        fn update_cache_is_private_and_only_accepts_local_packages() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let dir = private_cache(&root.path().join("updates"))?;
+            assert_eq!(dir.metadata()?.permissions().mode() & 0o077, 0);
+            let name = if cfg!(target_os = "macos") {
+                "test.pkg"
+            } else {
+                "test.deb"
+            };
+            let package = dir.join(name);
+            let other = root.path().join(name);
+            fs::write(&other, b"other")?;
+            assert!(check_package(&dir, &other).is_err());
+            symlink(&other, &package)?;
+            assert!(check_package(&dir, &package).is_err());
+            fs::remove_file(&package)?;
+            fs::write(&package, b"package")?;
+            check_package(&dir, &package)?;
+            let partial = dir.join("download.part");
+            fs::rename(package, &partial)?;
+            assert!(check_package(&dir, &partial).is_err());
+            let link = root.path().join("redirect");
+            symlink(&dir, &link)?;
+            assert!(private_cache(&link).is_err());
+            Ok(())
+        }
 
         #[test]
         fn offline_selection_preserves_names_and_cleans_up_on_cancel() -> Result<()> {

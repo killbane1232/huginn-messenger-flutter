@@ -52,7 +52,7 @@ HUGINN_DATA_DIR="$(mktemp -d)" cargo run --locked --release --bin huginn-mobile
 ### Android
 
 Укажите `JAVA_HOME` для JDK 17, `ANDROID_HOME` для SDK 36 с Build Tools 36.0.0
-и `ANDROID_NDK_HOME` для NDK. Запустите команды из новой оболочки после
+и `ANDROID_NDK_HOME` для NDK r30 (`30.0.16248370`). Запустите команды из новой оболочки после
 задания переменных. Отладочный APK arm64 ставится отдельно с локальным ключом.
 Команда подготовки обновления создаёт неподписанный универсальный APK.
 Для установки обновления используйте только [проверенную сборку с подписью](docs/RELEASE_COMPATIBILITY.md).
@@ -61,6 +61,7 @@ HUGINN_DATA_DIR="$(mktemp -d)" cargo run --locked --release --bin huginn-mobile
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 ./scripts/android.sh
 ./scripts/android.sh --prepare-release
+python3 scripts/verify-android-linkage.py dist/Huginn-unsigned-universal.apk
 ```
 
 ### iOS

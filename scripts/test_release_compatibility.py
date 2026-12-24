@@ -22,7 +22,7 @@ class ReleaseCompatibilityTests(unittest.TestCase):
         self.pem = '-----BEGIN CERTIFICATE-----\n' + base64.b64encode(self.certificate).decode() + '\n-----END CERTIFICATE-----\n'
 
     def verify_apk(self, package=None, certificates=None):
-        package = package or "package: name='com.example.huginn_messenger' versionCode='85'"
+        package = package or "package: name='com.example.huginn_messenger' versionCode='86'"
         certificates = self.pem if certificates is None else certificates
         with patch.object(compatibility, 'CONTRACT', self.contract), patch.object(compatibility, 'run', side_effect=[package, certificates]) as run, redirect_stdout(io.StringIO()):
             compatibility.android(Path('fixture.apk'), Path('/sdk'))
@@ -35,14 +35,14 @@ class ReleaseCompatibilityTests(unittest.TestCase):
         android = "{http://schemas.android.com/apk/res/android}"
         self.assertEqual(manifest.attrib["package"], contract["android_application_id"])
         build = int(manifest.attrib[android + "versionCode"])
-        self.assertGreater(build, contract["minimum_previous_build_number"])
+        self.assertGreater(build, contract["android_previous_version_code"])
         version = re.search(r'^version = "([^"]+)"', (root / "crates/mobile/Cargo.toml").read_text(), re.M)[1]
         self.assertEqual(manifest.attrib[android + "versionName"], version)
         for os in ["ios", "macos"]:
             info = plistlib.loads((root / os / "Info.plist").read_bytes())
             self.assertEqual(info["CFBundleIdentifier"], contract[os + "_bundle_id"])
             self.assertEqual(info["CFBundleShortVersionString"], version)
-            self.assertEqual(int(info["CFBundleVersion"]), build)
+            self.assertGreater(int(info["CFBundleVersion"]), contract["minimum_previous_build_number"])
             self.assertEqual(info["CFBundleExecutable"], "huginn_messenger")
         rights = plistlib.loads((root / "macos/Release.entitlements").read_bytes())
         for right in ("app-sandbox", "network.client", "network.server", "files.user-selected.read-write"):
@@ -62,11 +62,11 @@ class ReleaseCompatibilityTests(unittest.TestCase):
 
     def test_rejects_isolated_application_id(self):
         with self.assertRaisesRegex(SystemExit, 'applicationId'):
-            self.verify_apk("package: name='com.example.huginn_messenger.rns' versionCode='85'")
+            self.verify_apk("package: name='com.example.huginn_messenger.rns' versionCode='86'")
 
     def test_rejects_non_increasing_version_code(self):
         with self.assertRaisesRegex(SystemExit, 'versionCode'):
-            self.verify_apk("package: name='com.example.huginn_messenger' versionCode='84'")
+            self.verify_apk("package: name='com.example.huginn_messenger' versionCode='85'")
 
 
 if __name__ == '__main__':

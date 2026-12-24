@@ -7,6 +7,7 @@
   "ios_bundle_id": "com.huginn.huginnMessenger",
   "upgrade_from": "v1.1.8",
   "minimum_previous_build_number": 84,
+  "android_previous_version_code": 85,
   "core_database": "huginn.db",
   "frontend_database": "frontend.sqlite"
 }

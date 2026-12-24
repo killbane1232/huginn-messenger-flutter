@@ -28,7 +28,7 @@ def android(apk, tools):
     package = re.search(r"package: name='([^']+)' versionCode='(\d+)'", badging)
     if not package or package[1] != CONTRACT['android_application_id']:
         raise SystemExit('Android applicationId does not match the production release')
-    if int(package[2]) <= CONTRACT['minimum_previous_build_number']:
+    if int(package[2]) <= CONTRACT['android_previous_version_code']:
         raise SystemExit('Android versionCode must increase over the installed release')
     # Hash the actual DER certificate; human-readable signer labels vary by SDK.
     output = run(str(tools / 'apksigner'), 'verify', '--print-certs-pem', str(apk))

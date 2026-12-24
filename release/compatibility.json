@@ -5,9 +5,9 @@
   "macos_bundle_id": "com.huginn.huginnMessenger",
   "macos_signature": "adhoc",
   "ios_bundle_id": "com.huginn.huginnMessenger",
-  "upgrade_from": "v1.1.11",
-  "minimum_previous_build_number": 87,
-  "android_previous_version_code": 89,
+  "upgrade_from": "v1.1.12",
+  "minimum_previous_build_number": 88,
+  "android_previous_version_code": 90,
   "core_database": "huginn.db",
   "frontend_database": "frontend.sqlite"
 }

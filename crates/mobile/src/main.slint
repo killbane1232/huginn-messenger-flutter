@@ -374,6 +374,8 @@ export component MainWindow inherits Window {
     in-out property <UpdateInfo> update-info;
     in-out property <bool> update-prompt;
     in-out property <bool> update-open;
+    private property <bool> update-modal: update-prompt || update-open;
+    changed update-modal => {if root.update-modal {update-keys.focus();}}
     out property <bool> updates-visible: update-open || (page == "settings" && section == 8);
     out property <bool> wide-settings: root.width >= 820px;
     private property <int> section: root.wide-settings && root.settings-section < 0 ? 2 : root.settings-section;
@@ -469,7 +471,7 @@ export component MainWindow inherits Window {
         root.deleting = false;
     }
     function send() {
-        if (!root.busy && (root.draft != "" || root.file-name != "")) {root.event("send", "", "");}
+        if (!root.update-modal && !root.busy && (root.draft != "" || root.file-name != "")) {root.event("send", "", "");}
     }
     function respond(key:string,yes:bool){ root.event(yes ? "accept" : "decline",key,""); }
     VerticalLayout {
@@ -1351,7 +1353,7 @@ export component MainWindow inherits Window {
                             composer := TextInput {
                                 text <=> root.draft;
                                 color:Colors.ink; font-size:16px;
-                                enabled:root.page=="chat" && !root.discarding;
+                                enabled:root.page=="chat" && !root.discarding && !root.update-modal;
                                 read-only:root.busy && root.batch-progress=="";
                                 single-line:false; wrap:word-wrap;
                                 vertical-alignment:center;
@@ -1700,7 +1702,15 @@ export component MainWindow inherits Window {
             }
         }
     }
-    // Keep the underlying chat, text selection and settings route intact.
+    // A pointer shield alone does not stop Enter reaching a focused editor.
+    update-keys := FocusScope {
+        enabled: root.update-modal;
+        key-pressed(event) => {
+            if event.text == Key.Escape && !event.repeat {root.back();}
+            return accept;
+        }
+    }
+    // Keep the underlying chat, draft and settings route intact.
     if root.update-open: Rectangle {
         background: Colors.bg;
         TouchArea {}

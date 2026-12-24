@@ -230,6 +230,7 @@ impl App {
                 info.version = version.as_str().into();
                 self.updates.asset = Some(asset);
                 if automatic
+                    && !OPEN_REQUESTED.load(Ordering::Acquire)
                     && !self.ui.get_updates_visible()
                     && self
                         .updates

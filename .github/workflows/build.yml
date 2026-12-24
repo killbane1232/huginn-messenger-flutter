@@ -7,6 +7,10 @@ on:
         type: choice
         options: [all, android, macos, ios, linux]
         default: all
+      use_intel_mac:
+        description: Build the universal macOS package on an Intel runner
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -73,7 +77,7 @@ jobs:
 
   macos:
     if: github.ref == 'refs/heads/rust' && (inputs.platform == 'all' || inputs.platform == 'macos')
-    runs-on: macos-latest
+    runs-on: ${{ inputs.use_intel_mac && 'macos-26-intel' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:

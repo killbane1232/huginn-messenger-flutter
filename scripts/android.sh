@@ -17,7 +17,10 @@ apk="$HUGINN_RUST/dist/Huginn-debug-arm64.apk"
 key="$HUGINN_RUST/.tools/huginn-debug.keystore"
 mkdir -p .tools dist "$work"/{classes,dex}
 "$tools/aapt2" compile --dir android/res -o "$work/res.zip"
-"$tools/aapt2" link -I "$sdk" --manifest android/AndroidManifest.xml --rename-manifest-package "$package" -o "$work/base.apk" "$work/res.zip"
+# aapt2's package rename doesn't update provider authorities. Keep the two
+# installations independent when a debug and a release APK share one device.
+sed "s/com\.example\.huginn_messenger\.updates/$package.updates/g" android/AndroidManifest.xml > "$work/AndroidManifest.xml"
+"$tools/aapt2" link -I "$sdk" --manifest "$work/AndroidManifest.xml" --rename-manifest-package "$package" -o "$work/base.apk" "$work/res.zip"
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$sdk:$tools/core-lambda-stubs.jar" -d "$work/classes" android/src/*.java
 "$tools/d8" --min-api 24 --lib "$sdk" --output "$work/dex" "$work"/classes/com/huginn/rustclient/*.class
 targets=(aarch64-linux-android)
@@ -41,7 +44,7 @@ for triple in "${targets[@]}"; do
     fi
     "$LLVM_BIN/llvm-strip" --strip-unneeded "$work/lib/$abi/"*.so
     "$LLVM_BIN/llvm-readelf" --dyn-syms -W "$work/lib/$abi/libhuginn_mobile.so" > "$work/symbols"
-    for symbol in ANativeActivity_onCreate Java_com_huginn_rustclient_HuginnActivity_picked Java_com_huginn_rustclient_HuginnActivity_goBack Java_com_huginn_rustclient_HuginnActivity_scanned Java_com_huginn_rustclient_QrActivity_decode Java_com_huginn_rustclient_HuginnActivity_openChat; do
+    for symbol in ANativeActivity_onCreate Java_com_huginn_rustclient_HuginnActivity_picked Java_com_huginn_rustclient_HuginnActivity_goBack Java_com_huginn_rustclient_HuginnActivity_scanned Java_com_huginn_rustclient_QrActivity_decode Java_com_huginn_rustclient_HuginnActivity_openChat Java_com_huginn_rustclient_HuginnActivity_openUpdates; do
         grep -q "$symbol" "$work/symbols"
     done
 done
@@ -54,6 +57,8 @@ done
 "$tools/aapt" dump badging "$work/aligned.apk" > "$work/manifest"
 grep -Fq "package: name='$package'" "$work/manifest"
 grep -Fq "launchable-activity: name='com.huginn.rustclient.HuginnActivity'" "$work/manifest"
+"$tools/aapt" dump xmltree "$work/aligned.apk" AndroidManifest.xml > "$work/manifest-tree"
+grep -Fq "\"$package.updates\"" "$work/manifest-tree"
 "$tools/zipalign" -c -P 16 4 "$work/aligned.apk"
 if [[ "$package" == com.example.huginn_messenger ]]; then
     python3 scripts/verify-android-linkage.py "$work/aligned.apk"

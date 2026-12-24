@@ -6,6 +6,10 @@ import { ScrollView, ListView, Palette } from "std-widgets.slint";
 
 export struct Row { key: string, title: string, note: string, time: string, badge: string, glyph: string, group: bool, header: string, count: string, online: bool }
 export struct Choice { key: string, title: string, badge: string }
+export struct UpdateInfo {
+    current: string, version: string, status: string, busy: bool, error: bool,
+    progress: int, supported: bool, security: bool,
+}
 export struct Bubble { revision: string, version: string, key: string, author: string, body: string, stamp: string, mine: bool, failed: bool, expired: bool,
     quote: string, quote-author: string, forwarded: string, invitation: bool, editable: bool, files: [Choice], buttons: [[Choice]],
     day: string, edited: bool, icon: string, status: string, styled: styled-text, masked: styled-text, spoiler: bool }
@@ -251,6 +255,50 @@ component FolderTab inherits Rectangle {
     }
     hit := TouchArea {clicked=>{root.choose();}}
 }
+component UpdatePanel inherits VerticalLayout {
+    in property <UpdateInfo> info;
+    callback action(string);
+    spacing: 14px; alignment: start;
+    HorizontalLayout {
+        spacing: 12px;
+        Image {source: @image-url("../resources/raven.png"); width: 52px; height: 52px; image-fit: contain;}
+        VerticalLayout {
+            alignment: center; spacing: 3px; horizontal-stretch: 1;
+            Heading {text: "Huginn"; font-size: 19px;}
+            Caption {text: "Версия " + root.info.current; font-size: 15px;}
+        }
+    }
+    Caption {
+        text: root.info.status; color: root.info.error ? Colors.red : Colors.ink;
+        font-size: 16px;
+    }
+    if root.info.progress >= 0: Rectangle {
+        height: 6px; border-radius: 3px; background: Colors.wash;
+        Rectangle {
+            height: parent.height; width: parent.width * root.info.progress / 100;
+            background: Colors.purple; border-radius: 3px;
+        }
+    }
+    if root.info.version != "": Tap {
+        primary: true; enabled: !root.info.busy;
+        label: root.info.progress >= 0 ? "Загрузка " + root.info.progress + "%" : "Установить обновление";
+        clicked => {root.action("update-install");}
+    }
+    if root.info.supported: Tap {
+        outlined: true; enabled: !root.info.busy; label: "Проверить обновления";
+        clicked => {root.action("update-check");}
+    }
+    if root.info.security: Caption {
+        text: "Если macOS заблокировала пакет, разрешите его открытие в разделе «Конфиденциальность и безопасность».";
+    }
+    if root.info.security: Tap {
+        plain: true; label: "Настройки безопасности"; enabled: !root.info.busy;
+        clicked => {root.action("update-security");}
+    }
+    if root.info.supported: Caption {
+        text: "Huginn проверяет новые версии на GitHub при запуске, возвращении в приложение и раз в сутки. Загрузка начнётся только после вашего подтверждения.";
+    }
+}
 component SearchBox inherits Rectangle {
     in-out property <string> value <=> edit.text;
     in property <bool> camera;
@@ -323,6 +371,10 @@ export component MainWindow inherits Window {
     private property <[color]> accents: [#2a9ef4, #6366f1, #9c59d1, #e65186, #e58724, #219b74];
     changed accent-index => { Colors.accent = self.accents[self.accent-index]; }
     in-out property <int> settings-section: -1;
+    in-out property <UpdateInfo> update-info;
+    in-out property <bool> update-prompt;
+    in-out property <bool> update-open;
+    out property <bool> updates-visible: update-open || (page == "settings" && section == 8);
     out property <bool> wide-settings: root.width >= 820px;
     private property <int> section: root.wide-settings && root.settings-section < 0 ? 2 : root.settings-section;
     private property <[{title:string, glyph:string, tint:color}]> sections: [
@@ -334,6 +386,7 @@ export component MainWindow inherits Window {
         {title:"Оформление", glyph:"\u{ef02}", tint:#36a8cb},
         {title:"Стикеры и эмодзи", glyph:"\u{f019}", tint:#f5a000},
         {title:"Папки чатов", glyph:"\u{f091}", tint:#bd73d8},
+        {title:"Обновления приложения", glyph:"\u{e62a}", tint:#4285db},
     ];
     in-out property <string> profile-edit;
     in-out property <string> sticker-edit;
@@ -714,6 +767,10 @@ export component MainWindow inherits Window {
                             padding-right: max(20px, (root.width - 1023px) / 2);
                             spacing: 16px; alignment: start;
                             if root.wide-settings: Heading {text: root.sections[root.section].title; font-weight: 400;}
+                            if root.section == 8: UpdatePanel {
+                                info: root.update-info;
+                                action(kind) => {root.event(kind,"","");}
+                            }
                             if root.section == 0: VerticalLayout {
                                 spacing: 14px;
                                 Caption {text:"Аккаунт"; font-size:16px; color:Colors.purple; font-weight:500;}
@@ -1639,6 +1696,47 @@ export component MainWindow inherits Window {
                     }
                     if root.notice!="":Caption {text:root.notice;color:Colors.red;}
                     Tap {label:root.context-action=="folders"?"Готово":"Отмена";plain:true;clicked=>{root.back();}}
+                }
+            }
+        }
+    }
+    // Keep the underlying chat, text selection and settings route intact.
+    if root.update-open: Rectangle {
+        background: Colors.bg;
+        TouchArea {}
+        VerticalLayout {
+            padding-top: root.safe-area-insets.top; padding-bottom: root.safe-area-insets.bottom;
+            padding-left: root.safe-area-insets.left; padding-right: root.safe-area-insets.right;
+            Nav {title: "Обновления приложения"; back => {root.back();}}
+            ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                UpdatePanel {
+                    padding-top: 20px; padding-bottom: 20px;
+                    padding-left: max(20px, (root.width - 560px) / 2);
+                    padding-right: max(20px, (root.width - 560px) / 2);
+                    info: root.update-info;
+                    action(kind) => {root.event(kind,"","");}
+                }
+            }
+        }
+    }
+    if root.update-prompt: Rectangle {
+        background: #00000066;
+        TouchArea {clicked => {root.back();}}
+        Rectangle {
+            width: min(384px, parent.width - 32px); x: (parent.width - self.width) / 2;
+            height: min(parent.height - root.safe-area-insets.top - root.safe-area-insets.bottom - 16px, prompt.preferred-height);
+            y: (parent.height + root.safe-area-insets.top - root.safe-area-insets.bottom - self.height) / 2;
+            border-radius: 24px; background: Colors.surface; clip: true;
+            TouchArea {}
+            ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                prompt := VerticalLayout {
+                    padding: 20px; spacing: 12px; alignment: start;
+                    Heading {text: "Доступно обновление"; font-size: 19px;}
+                    Caption {text: "Вышла версия Huginn " + root.update-info.version + "."; font-size: 16px;}
+                    Tap {primary: true; label: "Открыть обновления"; clicked => {root.event("update-open","","");}}
+                    Tap {plain: true; label: "Позже"; clicked => {root.back();}}
                 }
             }
         }

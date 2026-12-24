@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.example.huginn_messenger" android:versionCode="87" android:versionName="1.1.9">
+    package="com.example.huginn_messenger" android:versionCode="88" android:versionName="1.1.10">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
@@ -12,6 +13,12 @@
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.INSTALL_PACKAGE"/>
+            <data android:scheme="content" android:mimeType="application/vnd.android.package-archive"/>
+        </intent>
+    </queries>
     <application android:allowBackup="false" android:extractNativeLibs="false"
         android:icon="@mipmap/huginn" android:label="Huginn Messenger"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
@@ -25,6 +32,9 @@
             </intent-filter>
         </activity>
         <activity android:name="com.huginn.rustclient.QrActivity" android:exported="false"/>
+        <provider android:name="com.huginn.rustclient.UpdateProvider"
+            android:authorities="com.example.huginn_messenger.updates"
+            android:exported="false" android:grantUriPermissions="true"/>
         <service android:name="com.huginn.rustclient.NetworkService" android:foregroundServiceType="specialUse"
             android:stopWithTask="true" android:exported="false">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

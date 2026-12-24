@@ -148,6 +148,13 @@ public final class HuginnActivity extends NativeActivity {
     public boolean notifyUpdate(String version) {
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (!manager.areNotificationsEnabled()) return false;
+        // A notification tap can start a fresh process. Its launch check must
+        // not post the same alert again or replace the tapped PendingIntent.
+        android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        long elapsed = now - prefs.getLong("updateNotificationTime", 0);
+        if (version.equals(prefs.getString("updateNotificationVersion", null))
+                && elapsed >= 0 && elapsed < TimeUnit.DAYS.toMillis(1)) return true;
         Notification.Builder notification;
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(new NotificationChannel(UPDATE_CHANNEL,
@@ -159,7 +166,7 @@ public final class HuginnActivity extends NativeActivity {
             notification = new Notification.Builder(this).setPriority(Notification.PRIORITY_HIGH);
         }
         String token = UUID.randomUUID().toString();
-        getPreferences(MODE_PRIVATE).edit().putString("updateRouteToken", token).apply();
+        prefs.edit().putString("updateRouteToken", token).apply();
         Intent show = new Intent(this, HuginnActivity.class).setAction(SHOW_UPDATES)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra("token", token);
@@ -170,6 +177,8 @@ public final class HuginnActivity extends NativeActivity {
             .setContentTitle("Доступна новая версия Huginn")
             .setContentText("Версия " + version + ". Нажмите, чтобы открыть обновления.")
             .setContentIntent(open).setAutoCancel(true).build());
+        prefs.edit().putString("updateNotificationVersion", version)
+            .putLong("updateNotificationTime", now).apply();
         return true;
     }
 

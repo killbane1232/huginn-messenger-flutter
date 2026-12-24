@@ -97,6 +97,10 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - name: Install Linux window and font dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libdbus-1-dev fonts-dejavu-core
       - run: ./scripts/package-linux.sh "$(python3 -c 'import tomllib; print(tomllib.load(open("crates/mobile/Cargo.toml","rb"))["package"]["version"])')"
       - uses: actions/upload-artifact@v4
         with:

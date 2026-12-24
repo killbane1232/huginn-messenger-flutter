@@ -79,7 +79,13 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
 ### Linux
 
-На Ubuntu 24.04 для x86_64 соберите пакет командой
+На Ubuntu 24.04 установите библиотеки для сборки.
+
+```bash
+sudo apt-get install build-essential cmake pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libdbus-1-dev fonts-dejavu-core
+```
+
+Для x86_64 соберите пакет командой
 `./scripts/package-linux.sh 1.1.9 x64`. Для сборки на arm64 укажите
 `arm64` вторым аргументом. Установочный пакет лежит в `dist/`.
 

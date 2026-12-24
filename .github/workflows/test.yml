@@ -13,6 +13,10 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - name: Install Linux window and font dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libdbus-1-dev fonts-dejavu-core
       - run: rustup component add clippy rustfmt
       - run: python3 -m unittest discover -s scripts
       - run: cargo fmt --all -- --check

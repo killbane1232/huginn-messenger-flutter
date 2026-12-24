@@ -15,11 +15,8 @@ for arch in aarch64 x86_64; do
 done
 exe="$contents/MacOS/huginn_messenger"
 xcrun lipo -create "${bins[@]}" -output "$exe"
-xcrun lipo -verify_arch arm64 "$exe"
-xcrun lipo -verify_arch x86_64 "$exe"
 chmod 755 "$exe"
 install -m 644 macos/Info.plist "$contents/Info.plist"
 install -m 644 macos/AppIcon.icns "$contents/Resources/AppIcon.icns"
 codesign --force --sign - --entitlements macos/Release.entitlements "$bundle"
-python3 scripts/verify-release-compatibility.py --macos-app "$bundle"
 ./scripts/package-macos.sh "$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")"

@@ -6,10 +6,7 @@ version="${1:?Usage: package-macos.sh VERSION}"
   echo "Expected a SemVer version" >&2; exit 1;
 }
 app="$root_dir/dist/huginn_messenger.app"
-architectures=" $(lipo -archs "$app/Contents/MacOS/huginn_messenger") "
-[[ "$architectures" == *" arm64 "* && "$architectures" == *" x86_64 "* ]] || {
-  echo "A universal macOS build is required: $architectures" >&2; exit 1;
-}
+python3 "$root_dir/scripts/verify-release-compatibility.py" --macos-app "$app"
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
 mkdir -p "$staging/root/Applications" "$root_dir/dist"

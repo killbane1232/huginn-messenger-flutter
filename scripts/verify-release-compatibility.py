@@ -37,17 +37,26 @@ def android(apk, tools):
     fingerprint = verify_certificates(certificates)
     print(json.dumps({'applicationId': package[1], 'versionCode': int(package[2]), 'certificate_sha256': fingerprint}))
 
+def verify_architectures(executable):
+    # Apple cctools and LLVM lipo disagree on the argument list of -verify_arch.
+    # Both support listing the slices, regardless of their order.
+    slices = run('xcrun', 'lipo', '-archs', str(executable)).split()
+    if not {'arm64', 'x86_64'}.issubset(slices):
+        raise SystemExit(f'Expected a universal macOS executable, got {slices}')
+    return slices
+
 def macos(app):
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     if info['CFBundleIdentifier'] != CONTRACT['macos_bundle_id']:
         raise SystemExit('macOS bundle ID does not match the production release')
     if int(info['CFBundleVersion']) <= CONTRACT['minimum_previous_build_number']:
         raise SystemExit('macOS build number must increase over the installed release')
-    run('codesign', '--verify', '--deep', '--strict', str(app))
+    slices = verify_architectures(app / 'Contents/MacOS' / info['CFBundleExecutable'])
+    run('codesign', '--verify', '--deep', '--strict', '--all-architectures', str(app))
     signature = run('codesign', '--display', '--verbose=4', str(app))
     if 'Signature=adhoc' not in signature or 'TeamIdentifier=not set' not in signature:
         raise SystemExit('macOS signing mode differs from the current ad-hoc release')
-    print(json.dumps({'bundleId': info['CFBundleIdentifier'], 'build': info['CFBundleVersion'], 'signature': 'adhoc'}))
+    print(json.dumps({'bundleId': info['CFBundleIdentifier'], 'build': info['CFBundleVersion'], 'signature': 'adhoc', 'architectures': slices}))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

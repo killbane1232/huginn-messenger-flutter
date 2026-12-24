@@ -2,17 +2,18 @@ name: Build & Release
 on:
   workflow_dispatch:
     inputs:
-      android_only:
-        description: Build and sign only the Android update
-        type: boolean
-        default: false
+      platform:
+        description: Packages to build
+        type: choice
+        options: [all, android, macos, ios, linux]
+        default: all
 permissions:
   contents: read
 
 # This branch produces installation candidates only. No tags, releases or deploys.
 jobs:
   android:
-    if: github.ref == 'refs/heads/rust'
+    if: github.ref == 'refs/heads/rust' && (inputs.platform == 'all' || inputs.platform == 'android')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -70,21 +71,36 @@ jobs:
           path: dist/Huginn-android-universal.apk
           if-no-files-found: error
 
-  apple:
-    if: github.ref == 'refs/heads/rust' && !inputs.android_only
+  macos:
+    if: github.ref == 'refs/heads/rust' && (inputs.platform == 'all' || inputs.platform == 'macos')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
           persist-credentials: false
-      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: python3 -m unittest discover -s scripts
       - run: ./scripts/macos.sh
+      - name: Verify the app extracted from the installer
+        run: |
+          pkgutil --expand-full dist/*.pkg "$RUNNER_TEMP/verify-macos-package"
+          python3 scripts/verify-release-compatibility.py --macos-app "$RUNNER_TEMP/verify-macos-package/Payload/Applications/huginn_messenger.app"
       - uses: actions/upload-artifact@v4
         with:
           name: Huginn-macos-universal
           path: dist/*.pkg
           if-no-files-found: error
+
+  ios:
+    if: github.ref == 'refs/heads/rust' && (inputs.platform == 'all' || inputs.platform == 'ios')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - run: rustup target add aarch64-apple-ios
       - run: |
           ./scripts/ios.sh device
           ditto -ck --keepParent dist/Huginn-ios.app dist/Huginn-ios-unsigned.zip
@@ -95,7 +111,7 @@ jobs:
           if-no-files-found: error
 
   linux:
-    if: github.ref == 'refs/heads/rust' && !inputs.android_only
+    if: github.ref == 'refs/heads/rust' && (inputs.platform == 'all' || inputs.platform == 'linux')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

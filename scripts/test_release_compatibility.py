@@ -48,6 +48,17 @@ class ReleaseCompatibilityTests(unittest.TestCase):
         for right in ("app-sandbox", "network.client", "network.server", "files.user-selected.read-write"):
             self.assertTrue(rights["com.apple.security." + right])
 
+    def test_universal_macos_accepts_either_slice_order(self):
+        for result in ('arm64 x86_64', 'x86_64 arm64'):
+            with patch.object(compatibility, 'run', return_value=result) as run:
+                compatibility.verify_architectures(Path('a path/Huginn'))
+                run.assert_called_once_with('xcrun', 'lipo', '-archs', 'a path/Huginn')
+
+    def test_macos_rejects_thin_or_incompatible_slice(self):
+        for result in ('arm64', 'x86_64', 'arm64e x86_64', ''):
+            with patch.object(compatibility, 'run', return_value=result), self.assertRaises(SystemExit):
+                compatibility.verify_architectures(Path('Huginn'))
+
     def test_hashes_certificate_without_depending_on_signer_labels(self):
         self.verify_apk(certificates='Signer information in an SDK-specific format\n' + self.pem)
 

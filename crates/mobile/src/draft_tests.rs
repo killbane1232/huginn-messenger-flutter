@@ -136,6 +136,108 @@ fn file_selection_stop_resume_and_unavailable_files() {
 }
 
 #[test]
+fn incoming_attachments_wait_for_the_download_button() -> Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde_json::json;
+    let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    backend::set_platform(Box::new(TestPlatform(w.clone()))).unwrap();
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("huginn.db");
+    let bob = Core::open(&db, "bob")?.with_manual_downloads();
+    let alice = Core::open(":memory:", "alice")?;
+    let target = bob.set_peer_id("phone")?;
+    alice.upsert_peer(&target)?;
+    let first = dir.path().join("Расписание.pdf");
+    let second = dir.path().join("Архив с фотографиями.zip");
+    std::fs::write(&first, [42u8; 1550])?;
+    std::fs::write(&second, b"second")?;
+    let mut sent =
+        alice.send_json(&json!({"chat_id":target["peer_key"],"files":[first,second]}))?;
+    sent["chat_id"] = sent["author_key"].clone();
+    bob.receive(&sent)?;
+    let chat = sent["chat_id"].as_str().unwrap();
+    let message = sent["msg_id"].as_str().unwrap();
+    let key = sent["files"][0]["file_id"].as_str().unwrap();
+    let other = sent["files"][1]["file_id"].as_str().unwrap();
+    let (mut app, updates) = worker(dir.path());
+    w.set_size(PhysicalSize::new(360, 720));
+    let ui = app.ui.clone_strong();
+    receive(&mut app, &updates);
+    event(&mut app, &updates, "open", chat);
+    let files = || ui.get_messages().row_data(0).unwrap().files;
+    let chip = || files().row_data(0).unwrap();
+    let (tx, clicks) = mpsc::channel();
+    ui.on_event(move |kind, a, b| {
+        if kind.starts_with("file-") {
+            tx.send((kind, a, b)).unwrap();
+        }
+    });
+    let click = |app: &mut App, x, y, action: &str, id: &str| -> Result<()> {
+        tap(&w, x, y);
+        let (kind, a, b) = clicks.try_recv()?;
+        assert_eq!(
+            (kind.as_str(), a.as_str(), b.as_str()),
+            (action, message, id)
+        );
+        app.event(&kind, a.into(), b.into())?;
+        receive(app, &updates);
+        Ok(())
+    };
+    assert_eq!(chip().badge, "available");
+    assert_eq!(ui.get_downloads().row_count(), 0);
+    assert!(!ui.get_chat_downloading());
+    render(&w, "file-download-buttons");
+    click(&mut app, 95., 528., "file-info", key)?;
+    assert_eq!(ui.get_file_info().badge, "available");
+    render(&w, "file-download-details");
+    app.back()?;
+    event(&mut app, &updates, "downloads-refresh", "");
+    assert!(!bob.download_allowed(key)?);
+    assert!(!bob.download_allowed(other)?);
+    render(&w, "file-download-return");
+    click(&mut app, 218., 528., "file-download", key)?;
+    assert_eq!(ui.get_page(), "chat");
+    assert!(bob.download_allowed(key)?);
+    assert_eq!(chip().badge, "downloading");
+    assert!(ui.get_chat_downloading());
+    assert_eq!(ui.get_downloads().row_count(), 1);
+    for (index, percent) in ["50", "100"].into_iter().enumerate() {
+        let bytes = STANDARD.decode(alice.chunk(key, index)?["data"].as_str().unwrap())?;
+        bob.store_chunk(key, index, &bytes, 3600)?;
+        ui.set_online(true);
+        event(&mut app, &updates, "downloads-poll", "");
+        loop {
+            let (snapshot, err) = updates.recv_timeout(Duration::from_secs(8))?;
+            let polled = snapshot
+                .as_ref()
+                .is_some_and(|s| s.done == "downloads-poll");
+            assert_eq!(err, None);
+            app.update(snapshot, err);
+            if polled {
+                break;
+            }
+        }
+        assert_eq!(chip().count, percent);
+        if index == 0 {
+            render(&w, "file-half-downloaded");
+        }
+    }
+    assert_eq!(chip().badge, "ready");
+    assert!(!ui.get_chat_downloading());
+    assert_eq!(files().row_data(1).unwrap().badge, "available");
+    assert!(!bob.download_allowed(other)?);
+    render(&w, "file-one-ready");
+    click(&mut app, 95., 584., "file-info", other)?;
+    render(&w, "file-second-details");
+    click(&mut app, 180., 584., "file-retry", other)?;
+    assert!(bob.download_allowed(other)?);
+    assert_eq!(ui.get_file_info().badge, "downloading");
+    app.tx.send(Command::End).unwrap();
+    ui.hide()?;
+    Ok(())
+}
+
+#[test]
 fn downloads_progress_cancel_retry_and_export() -> Result<()> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use serde_json::json;
@@ -143,7 +245,7 @@ fn downloads_progress_cancel_retry_and_export() -> Result<()> {
     backend::set_platform(Box::new(TestPlatform(w.clone()))).unwrap();
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let bob = Core::open(root.join("huginn.db"), "bob")?;
+    let bob = Core::open(root.join("huginn.db"), "bob")?.with_manual_downloads();
     let alice = Core::open(":memory:", "alice")?;
     let target = bob.set_peer_id("phone")?;
     alice.upsert_peer(&target)?;
@@ -153,6 +255,7 @@ fn downloads_progress_cancel_retry_and_export() -> Result<()> {
     sent["chat_id"] = sent["author_key"].clone();
     bob.receive(&sent)?;
     let key = sent["files"][0]["file_id"].as_str().unwrap();
+    bob.retry_download(key)?;
     let store = |index| -> Result<()> {
         let bytes = STANDARD.decode(alice.chunk(key, index)?["data"].as_str().unwrap())?;
         bob.store_chunk(key, index, &bytes, 3600)?;

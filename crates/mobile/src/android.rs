@@ -1,13 +1,87 @@
 //! NativeActivity lifecycle and the small subset of services requiring a Java context.
+use crate::client::{self, Command};
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 use anyhow::{bail, ensure, Context, Result};
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc::Sender, Arc, Mutex, OnceLock};
+use std::thread::ThreadId;
 
-type Activity = (JavaVM, GlobalRef);
-static ACTIVITY: Mutex<Option<Arc<Activity>>> = Mutex::new(None);
+type ContextRef = (JavaVM, GlobalRef);
+struct Activity {
+    thread: ThreadId,
+    context: Arc<ContextRef>,
+}
+static ACTIVITY: Mutex<Option<Activity>> = Mutex::new(None);
+static APPLICATION: OnceLock<ContextRef> = OnceLock::new();
+static CLIENT: OnceLock<Sender<Command>> = OnceLock::new();
+static RESUMED: AtomicBool = AtomicBool::new(false);
+
+#[no_mangle]
+extern "system" fn Java_com_huginn_rustclient_HuginnApplication_initialize(
+    mut env: JNIEnv,
+    application: JObject,
+) {
+    match env
+        .get_java_vm()
+        .and_then(|vm| Ok((vm, env.new_global_ref(application)?)))
+    {
+        Ok(context) => {
+            let _ = APPLICATION.set(context);
+        }
+        Err(_) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                "Missing application context",
+            );
+        }
+    }
+}
+
+// Activity creation and sticky service restart can race. Only the first
+// caller opens the database and starts the network worker for this process.
+pub fn client(root: PathBuf) -> &'static Sender<Command> {
+    CLIENT.get_or_init(|| {
+        client::spawn(root, None, |window, view, error| {
+            // A slow command can outlive its Activity. Slint's dispatcher is
+            // process-wide, but each NativeActivity has a new android_main thread.
+            if current(window) {
+                crate::dispatch(move |app| {
+                    if std::thread::current().id() == window {
+                        app.update(view, error);
+                    }
+                    Ok(())
+                });
+            }
+        })
+    })
+}
+
+#[no_mangle]
+extern "system" fn Java_com_huginn_rustclient_NetworkService_ensureClient(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+) {
+    if let Ok(path) = env.get_string(&root).map(String::from) {
+        client(path.into());
+    } else {
+        network(false, false);
+    }
+}
+
+fn current(window: ThreadId) -> bool {
+    ACTIVITY
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|a| a.thread == window)
+}
+pub fn resumed(window: ThreadId) -> bool {
+    RESUMED.load(Ordering::Acquire) && current(window)
+}
 
 fn call<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> Result<T>) -> Result<T> {
     // APK validation may take time and launching the installer requires the
@@ -15,11 +89,20 @@ fn call<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> Result<T>) -> Result<T> {
     let current = ACTIVITY
         .lock()
         .unwrap()
-        .clone()
+        .as_ref()
+        .map(|a| a.context.clone())
         .context("Activity unavailable")?;
-    let (vm, activity) = current.as_ref();
+    call_on(&current, f)
+}
+fn application<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> Result<T>) -> Result<T> {
+    call_on(APPLICATION.get().context("Application unavailable")?, f)
+}
+fn call_on<T>(
+    (vm, context): &ContextRef,
+    f: impl FnOnce(&mut JNIEnv, &JObject) -> Result<T>,
+) -> Result<T> {
     let mut env = vm.attach_current_thread()?;
-    let res = env.with_local_frame(12, |env| f(env, activity.as_obj()));
+    let res = env.with_local_frame(12, |env| f(env, context.as_obj()));
     if env.exception_check()? {
         env.exception_clear()?;
     }
@@ -59,7 +142,7 @@ pub fn request_notifications() {
     let _ = action("requestAlerts");
 }
 pub fn network(enabled: bool, auto: bool) {
-    let _ = call(|env, obj| {
+    let _ = application(|env, obj| {
         env.call_method(
             obj,
             "setNetwork",
@@ -121,7 +204,7 @@ pub fn notify_update(version: &str) -> Result<()> {
     Ok(())
 }
 pub fn notify(from: &str, chat: &str, preview: &str) -> bool {
-    call(|env, obj| {
+    application(|env, obj| {
         let from = env.new_string(from)?;
         let chat = env.new_string(chat)?;
         let preview = env.new_string(preview)?;
@@ -194,7 +277,11 @@ extern "system" fn Java_com_huginn_rustclient_HuginnActivity_openChat(
         if let Ok(mut pending) = PENDING_CHAT.lock() {
             *pending = Some(chat);
         }
-        crate::dispatch(|app| app.open_notification());
+        // The current view may predate a chat received while the UI was
+        // suspended. Consume the route only after a fresh inbox snapshot.
+        if let Some(tx) = CLIENT.get() {
+            let _ = tx.send(Command::Refresh);
+        }
     }
 }
 fn run(app: AndroidApp) -> Result<()> {
@@ -206,13 +293,17 @@ fn run(app: AndroidApp) -> Result<()> {
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast())? };
     let obj = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
     let activity = vm.attach_current_thread()?.new_global_ref(&obj)?;
-    *ACTIVITY.lock().unwrap() = Some(Arc::new((vm, activity)));
+    *ACTIVITY.lock().unwrap() = Some(Activity {
+        thread: std::thread::current().id(),
+        context: Arc::new((vm, activity)),
+    });
     slint::android::init_with_event_listener(app, |event| {
         let active = match event {
-            PollEvent::Main(MainEvent::Pause) => false,
+            PollEvent::Main(MainEvent::Pause | MainEvent::Stop | MainEvent::Destroy) => false,
             PollEvent::Main(MainEvent::Resume { .. }) => true,
             _ => return,
         };
+        RESUMED.store(active, Ordering::Release);
         crate::foreground(active);
     })?;
     // Slint installs its own Back callback during initialization. Register last
@@ -225,6 +316,6 @@ fn android_main(app: AndroidApp) {
     if let Err(e) = run(app) {
         eprintln!("Huginn: {e:#}");
     }
-    network(false, false);
+    RESUMED.store(false, Ordering::Release);
     ACTIVITY.lock().unwrap().take();
 }

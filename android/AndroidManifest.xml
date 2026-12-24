@@ -19,7 +19,8 @@
             <data android:scheme="content" android:mimeType="application/vnd.android.package-archive"/>
         </intent>
     </queries>
-    <application android:allowBackup="false" android:extractNativeLibs="false"
+    <application android:name="com.huginn.rustclient.HuginnApplication"
+        android:allowBackup="false" android:extractNativeLibs="false"
         android:icon="@mipmap/huginn" android:label="Huginn Messenger"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name="com.huginn.rustclient.HuginnActivity" android:exported="true"
@@ -36,7 +37,7 @@
             android:authorities="com.example.huginn_messenger.updates"
             android:exported="false" android:grantUriPermissions="true"/>
         <service android:name="com.huginn.rustclient.NetworkService" android:foregroundServiceType="specialUse"
-            android:stopWithTask="true" android:exported="false">
+            android:stopWithTask="false" android:exported="false">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-initiated Reticulum messenger session without a push relay"/>
         </service>

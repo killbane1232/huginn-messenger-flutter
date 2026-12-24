@@ -9,7 +9,6 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.Signature;
 import android.database.Cursor;
 import android.net.Uri;
-import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
@@ -21,7 +20,6 @@ import java.util.concurrent.TimeUnit;
 
 // System services only. Screens, protocol and application state live in Rust.
 public final class HuginnActivity extends NativeActivity {
-    static { System.loadLibrary("huginn_mobile"); }
     private static native void picked(String paths, int failed);
     private static native void goBack();
     private static native void scanned(String text);
@@ -31,7 +29,6 @@ public final class HuginnActivity extends NativeActivity {
     }
     private static final int PICK = 91, SAVE = 92;
     private File exporting;
-    private WifiManager.MulticastLock multicast;
 
     private static native void openChat(String chat);
     private static native void openUpdates();
@@ -43,7 +40,7 @@ public final class HuginnActivity extends NativeActivity {
     private void route(Intent intent) {
         if (intent == null) return;
         boolean updates = SHOW_UPDATES.equals(intent.getAction());
-        if (!updates && !"com.huginn.rustclient.SHOW".equals(intent.getAction())) return;
+        if (!updates && !HuginnApplication.SHOW_CHAT.equals(intent.getAction())) return;
         String token = intent.getStringExtra("token");
         String chat = updates ? "" : intent.getStringExtra("chat");
         if (token == null || chat == null || chat.length() > 1024) return;
@@ -63,6 +60,10 @@ public final class HuginnActivity extends NativeActivity {
         super.onCreate(state);
         route(getIntent());
     }
+    @Override protected void onResume() {
+        super.onResume();
+        ((HuginnApplication) getApplication()).retryNetwork();
+    }
     // Called once from android_main, after Slint has queued its input view.
     // At equal priority the last callback wins. Leave the IME above us.
     public void installBackHandler() {
@@ -76,30 +77,6 @@ public final class HuginnActivity extends NativeActivity {
     }
     @Override public void onBackPressed() { goBack(); }
     public void background() { runOnUiThread(() -> moveTaskToBack(true)); }
-    @Override protected void onDestroy() {
-        releaseNetwork();
-        super.onDestroy();
-    }
-    private void releaseNetwork() {
-        if (multicast != null && multicast.isHeld()) multicast.release();
-        stopService(new Intent(this, NetworkService.class));
-    }
-    public void setNetwork(boolean enabled, boolean auto) {
-        runOnUiThread(() -> {
-            if (!enabled || isDestroyed()) { releaseNetwork(); return; }
-            try {
-                Intent service = new Intent(this, NetworkService.class);
-                if (Build.VERSION.SDK_INT >= 26) startForegroundService(service);
-                else startService(service);
-                if (auto && multicast == null) {
-                    WifiManager wifi = getApplicationContext().getSystemService(WifiManager.class);
-                    if (wifi != null) multicast = wifi.createMulticastLock("Huginn.RNS");
-                }
-                if (multicast != null && auto && !multicast.isHeld()) multicast.acquire();
-                if (multicast != null && !auto && multicast.isHeld()) multicast.release();
-            } catch (RuntimeException e) { toast("Фоновая работа ограничена системой"); }
-        });
-    }
     private void toast(String message) {
         runOnUiThread(() -> Toast.makeText(this,message,Toast.LENGTH_LONG).show());
     }
@@ -119,31 +96,6 @@ public final class HuginnActivity extends NativeActivity {
                     .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
             } catch (RuntimeException e) { toast("Не удалось открыть настройки уведомлений"); }
         });
-    }
-    public boolean newMessage(String from, String chat, String preview) {
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        if (!manager.areNotificationsEnabled()) return false;
-        Notification.Builder notification;
-        if (Build.VERSION.SDK_INT >= 26) {
-            manager.createNotificationChannel(new NotificationChannel("messages",
-                "Личные сообщения", NotificationManager.IMPORTANCE_DEFAULT));
-            notification = new Notification.Builder(this, "messages");
-        } else {
-            notification = new Notification.Builder(this);
-        }
-        String token = UUID.randomUUID().toString();
-        getPreferences(MODE_PRIVATE).edit().putString("route/" + chat, token).apply();
-        Intent show = new Intent(this, HuginnActivity.class).setAction("com.huginn.rustclient.SHOW")
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra("token", token).putExtra("chat", chat);
-        PendingIntent open = PendingIntent.getActivity(this, chat.hashCode(), show,
-            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        manager.notify(chat, 2, notification
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle(from).setContentText(preview)
-            .setContentIntent(open).setAutoCancel(true).build());
-        return true;
     }
     public boolean notifyUpdate(String version) {
         NotificationManager manager = getSystemService(NotificationManager.class);

@@ -17,6 +17,17 @@ pub struct Profile {
     pub label: String,
 }
 impl Catalog {
+    // Keep existing notification tokens valid for the original profile.
+    // Profile IDs are UUIDs and chat IDs contain no control characters.
+    #[cfg(any(target_os = "android", test))]
+    pub fn notification_route(&self, chat: &str) -> String {
+        if self.active.is_empty() {
+            chat.to_owned()
+        } else {
+            format!("{}\n{chat}", self.active)
+        }
+    }
+
     pub fn load(base: &Path) -> Result<Self> {
         let catalog: Self = settings::read(&base.join("profiles.json"))?.unwrap_or_default();
         catalog.path(base, &catalog.active)?;
@@ -59,6 +70,17 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notification_opens_only_in_the_sending_profile() {
+        let main = Catalog::default();
+        let other = main.with_new("first", "second");
+        let chat = "contact:ABC/123";
+        assert_eq!(main.notification_route(chat), chat);
+        assert_ne!(
+            other.notification_route(chat),
+            main.notification_route(chat)
+        );
+    }
     #[test]
     fn separate_databases_and_no_path_escape() -> Result<()> {
         let dir = tempfile::tempdir()?;

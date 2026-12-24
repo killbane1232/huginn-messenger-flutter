@@ -241,6 +241,65 @@ mod chat_tests;
 mod settings_test;
 
 #[test]
+fn back_unwinds_one_layer_at_a_time() -> Result<()> {
+    let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    backend::set_platform(Box::new(TestPlatform(w.clone()))).unwrap();
+    let dir = tempfile::tempdir()?;
+    let (mut app, updates) = worker(dir.path());
+    w.set_size(PhysicalSize::new(390, 812));
+    receive(&mut app, &updates);
+    let ui = app.ui.clone_strong();
+    ui.set_source_page("restore".into());
+    app.page("nodes");
+    for expected in ["network", "restore", "welcome"] {
+        app.back()?;
+        assert_eq!(ui.get_page(), expected);
+    }
+
+    event(&mut app, &updates, "create", "Саша");
+    ui.set_query("example".into());
+    ui.set_context_menu(true);
+    ui.set_context_action("folders".into());
+    app.back()?;
+    assert!(ui.get_context_menu() && ui.get_context_action().is_empty());
+    app.back()?;
+    assert!(!ui.get_context_menu());
+    assert_eq!(ui.get_query(), "example");
+    app.back()?;
+    assert!(ui.get_query().is_empty());
+    assert_eq!(ui.get_page(), "chats");
+    for page in ["folder", "storage", "manage"] {
+        app.page(page);
+        ui.set_deleting(true);
+        app.back()?;
+        assert!(!ui.get_deleting());
+        assert_eq!(ui.get_page(), page);
+    }
+    app.page("settings");
+    ui.set_settings_section(0);
+    app.back()?;
+    assert_eq!(ui.get_settings_section(), -1);
+    assert_eq!(ui.get_page(), "settings");
+    app.back()?;
+    assert_eq!(ui.get_page(), "chats");
+
+    event(&mut app, &updates, "open", SAVED_MESSAGES);
+    ui.set_draft("черновик".into());
+    ui.set_discarding(true);
+    app.back()?;
+    assert!(!ui.get_discarding());
+    assert_eq!(ui.get_page(), "chat");
+    app.back()?;
+    receive(&mut app, &updates);
+    assert_eq!(ui.get_page(), "chats");
+    event(&mut app, &updates, "open", SAVED_MESSAGES);
+    assert_eq!(ui.get_draft(), "черновик");
+    app.tx.send(Command::End).unwrap();
+    ui.hide()?;
+    Ok(())
+}
+
+#[test]
 fn first_run_configuration_preserves_login_before_profile_creation() {
     let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     backend::set_platform(Box::new(TestPlatform(w.clone()))).unwrap();

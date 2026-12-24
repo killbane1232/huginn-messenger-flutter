@@ -50,9 +50,16 @@ public final class HuginnActivity extends NativeActivity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         route(getIntent());
+    }
+    // Called once from android_main, after Slint has queued its input view.
+    // At equal priority the last callback wins. Leave the IME above us.
+    public void installBackHandler() {
         if (Build.VERSION.SDK_INT >= 33) {
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, HuginnActivity::goBack);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, HuginnActivity::goBack);
+            });
         }
     }
     @Override public void onBackPressed() { goBack(); }

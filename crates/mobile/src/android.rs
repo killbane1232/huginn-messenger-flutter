@@ -160,6 +160,9 @@ fn run(app: AndroidApp) -> Result<()> {
             Ok(())
         });
     })?;
+    // Slint installs its own Back callback during initialization. Register last
+    // so Back reaches App::back even when no Slint item has keyboard focus.
+    action("installBackHandler")?;
     crate::start(root)
 }
 #[no_mangle]

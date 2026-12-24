@@ -195,12 +195,24 @@ impl App {
             return Ok(());
         }
         if u.get_context_menu() {
-            u.set_context_menu(false);
+            if u.get_context_action().is_empty() {
+                u.set_context_menu(false);
+            } else {
+                u.set_context_action("".into());
+                u.set_notice("".into());
+            }
             u.set_input("".into());
             return Ok(());
         }
+        if u.get_deleting() {
+            u.set_deleting(false);
+            return Ok(());
+        }
         match u.get_page().as_str() {
-            "storage" if u.get_deleting() => u.set_deleting(false),
+            "chats" if !u.get_query().is_empty() => {
+                u.set_query("".into());
+                self.chats();
+            }
             "storage" => self.page("settings"),
             "settings" if !u.get_wide_settings() && u.get_settings_section() >= 0 => {
                 u.set_settings_section(-1);
@@ -233,6 +245,9 @@ impl App {
                 self.chats();
             }
             "restore" => self.page("welcome"),
+            "network" if u.get_onboarding() && u.get_source_page() == "restore" => {
+                self.page("restore");
+            }
             "network" if u.get_onboarding() => self.page("welcome"),
             "network" | "downloads" | "share" | "folders" => {
                 self.page(match u.get_source_page().as_str() {
@@ -244,7 +259,8 @@ impl App {
                 self.chats();
             }
             "new" | "settings" | "invitations" => self.page("chats"),
-            _ => platform::background(),
+            "chats" | "welcome" | "failed" => platform::background(),
+            _ => {}
         }
         Ok(())
     }

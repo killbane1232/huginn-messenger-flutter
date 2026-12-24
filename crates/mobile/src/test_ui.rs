@@ -180,6 +180,48 @@ fn tap(w: &MinimalSoftwareWindow, x: f32, y: f32) {
     backend::update_timers_and_animations();
 }
 #[test]
+fn send_stays_above_the_keyboard_and_navigation_bar() -> Result<()> {
+    let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    backend::set_platform(Box::new(TestPlatform(w.clone()))).unwrap();
+    let ui = MainWindow::new()?;
+    ui.set_android(true);
+    ui.set_page("chat".into());
+    ui.set_draft("Черновик".into());
+    let (tx, rx) = mpsc::channel();
+    ui.on_event(move |kind, _, _| {
+        if kind != "visibility" {
+            tx.send(kind).unwrap();
+        }
+    });
+    ui.show()?;
+    // The IME includes the navigation strip. Test actual hit targets, including
+    // after a resize and after the keyboard is dismissed again.
+    for (name, width, height, nav, top, ime, bottom) in [
+        ("buttons", 390, 812, 48., 0., 0., 764.),
+        ("buttons-ime", 390, 812, 48., 486., 326., 486.),
+        ("resized-ime", 390, 486, 0., 486., 326., 486.),
+        ("landscape-side-bar", 812, 390, 0., 0., 390., 390.),
+        ("landscape-ime", 812, 390, 0., 116., 274., 116.),
+        ("gestures-ime", 390, 812, 24., 510., 302., 510.),
+        ("gestures", 390, 812, 24., 0., 0., 788.),
+    ] {
+        w.set_size(PhysicalSize::new(width, height));
+        ui.set_navigation_bottom(nav);
+        ui.set_keyboard_top(top);
+        ui.set_keyboard_height(ime);
+        render(&w, name);
+        let x = width as f32 - 31.;
+        tap(&w, x, bottom + 6.);
+        assert!(rx.try_recv().is_err(), "{name}: tap under keyboard or bar");
+        tap(&w, x, bottom - 35.);
+        assert_eq!(rx.try_recv().as_deref(), Ok("send"), "{name}");
+        assert_eq!(ui.get_draft(), "Черновик");
+    }
+    ui.hide()?;
+    Ok(())
+}
+
+#[test]
 fn tap_through_chat() {
     let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     backend::set_platform(Box::new(TestPlatform(w.clone()))).unwrap();
@@ -374,6 +416,92 @@ fn offline_new_peer_keeps_failed_message_until_retry() -> Result<()> {
 }
 
 #[test]
+fn rapid_chat_scroll_recycles_rows_and_opens_the_visible_chat() -> Result<()> {
+    use std::{cell::Cell, collections::HashSet};
+
+    // Run each wheel animation to completion without depending on machine speed.
+    struct ScrollPlatform(Rc<MinimalSoftwareWindow>, Rc<Cell<Duration>>);
+    impl backend::Platform for ScrollPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+        fn duration_since_start(&self) -> Duration {
+            self.1.get()
+        }
+    }
+    let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    backend::set_platform(Box::new(ScrollPlatform(w.clone(), clock.clone())))?;
+    let ui = MainWindow::new()?;
+    ui.show()?;
+    w.set_size(PhysicalSize::new(390, 812));
+    ui.set_android(true);
+    ui.set_page("chats".into());
+    let reads = Rc::new(RefCell::new(HashSet::new()));
+    let seen = reads.clone();
+    let rows = slint::ModelExt::map(10_000usize, move |i| {
+        seen.borrow_mut().insert(i);
+        Row {
+            key: i.to_string().into(),
+            title: format!("Чат {i}").into(),
+            group: i < 50,
+            header: match i {
+                0 => "Группы",
+                50 => "Пиры",
+                _ => "",
+            }
+            .into(),
+            sections: if i < 50 { 1 } else { 2 },
+            ..Default::default()
+        }
+    });
+    ui.set_chats(Rc::new(rows).into());
+    let (tx, rx) = mpsc::channel();
+    ui.on_event(move |kind, key, _| {
+        if kind != "visibility" {
+            tx.send((kind.to_string(), key.to_string())).unwrap();
+        }
+    });
+    render(&w, "many-chats");
+    assert!(reads.borrow().len() < 24);
+    let scroll = |delta_y, expected: i32, budget| {
+        reads.borrow_mut().clear();
+        w.window()
+            .dispatch_event(backend::WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(130., 475.),
+                delta_x: 0.,
+                delta_y,
+            });
+        clock.set(clock.get() + Duration::from_millis(300));
+        render(&w, "scrolled-chats");
+        tap(&w, 125., 246.);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            ("open".into(), expected.to_string())
+        );
+        assert!(reads.borrow().len() <= budget, "{:?}", reads.borrow());
+    };
+    // Jump across both 37px headers, then advance only one 72px row.
+    scroll(-(5000. * 72. + 74.), 5000, 20);
+    scroll(-72., 5001, 1);
+    scroll(-8., 5001, 0);
+    scroll(8., 5001, 0);
+    scroll(5000. * 72. + 37., 1, 20);
+    // Narrow the view while scrolled: no stale recycled click targets.
+    ui.set_query("единственный".into());
+    ui.set_chats(model([Row {
+        key: "only".into(),
+        title: "Единственный".into(),
+        ..Default::default()
+    }]));
+    render(&w, "filtered-chats");
+    tap(&w, 125., 246.);
+    assert_eq!(rx.try_recv()?, ("open".into(), "only".into()));
+    ui.hide()?;
+    Ok(())
+}
+
+#[test]
 fn home_sections_swipe_context_menu_and_links() -> Result<()> {
     use huginn_core::Core;
     use serde_json::json;
@@ -416,6 +544,10 @@ fn home_sections_swipe_context_menu_and_links() -> Result<()> {
     let rows = ui.get_chats();
     assert_eq!(rows.row_count(), 3);
     assert_eq!(rows.row_data(0).unwrap().key, SAVED_MESSAGES);
+    assert_eq!(
+        rows.iter().map(|r| r.sections).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
     assert_eq!(rows.row_data(1).unwrap().note, "Аня: Буду к восьми");
     assert_eq!(rows.row_data(2).unwrap().title, "Аня");
     assert_eq!(ui.get_folders().row_data(0).unwrap().badge, "2");
@@ -470,6 +602,7 @@ fn home_sections_swipe_context_menu_and_links() -> Result<()> {
     ui.invoke_back();
     ui.invoke_event("filter".into(), "custom:Друзья".into(), "".into());
     assert_eq!(ui.get_chats().row_count(), 1);
+    assert_eq!(ui.get_chats().row_data(0).unwrap().sections, 1);
     render(&w, "friends");
     w.set_size(PhysicalSize::new(820, 390));
     render(&w, "landscape");

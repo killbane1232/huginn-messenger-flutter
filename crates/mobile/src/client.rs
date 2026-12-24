@@ -118,7 +118,7 @@ impl Client {
         self.prefs = settings::read(&self.root.join("preferences.json"))?.unwrap_or_default();
         self.device = settings::DeviceSettings::load(&self.base, self.prefs.dark)?;
         let db = self.root.join("huginn.db");
-        self.account = Some(Arc::new(Core::open(db, login)?));
+        self.account = Some(Arc::new(Core::open(db, login)?.with_manual_downloads()));
         self.connection = settings::read(&self.root.join("rns/connection.json"))?;
         Ok(())
     }
@@ -126,7 +126,7 @@ impl Client {
         let path = catalog.path(&self.base, &catalog.active)?;
         let db = path.join("huginn.db");
         ensure!(db.is_file(), "База профиля недоступна");
-        let account = Arc::new(Core::open(db, "")?);
+        let account = Arc::new(Core::open(db, "")?.with_manual_downloads());
         let prefs = settings::read(&path.join("preferences.json"))?.unwrap_or_default();
         let connection: Option<Connection> = settings::read(&path.join("rns/connection.json"))?;
         catalog.save(&self.base)?;
@@ -219,6 +219,15 @@ impl Client {
         if let Some(net) = &self.network {
             net.wake();
         }
+    }
+    fn request_download(&self, file_id: &str) -> Result<()> {
+        self.core()?
+            .retry_download(file_id)
+            .context("Не удалось начать загрузку")?;
+        if let Some(net) = &self.network {
+            net.wake_download(file_id);
+        }
+        Ok(())
     }
     fn apply(&mut self, cmd: Command) -> Result<String> {
         let mut done = if matches!(cmd, Command::Refresh | Command::Focus(_)) {
@@ -576,12 +585,7 @@ impl Client {
                     crate::platform::share(&path)?;
                     done = "exported".into();
                 }
-                "download-retry" => {
-                    self.core()?
-                        .retry_download(&a)
-                        .context("Не удалось возобновить загрузку")?;
-                    self.wake();
-                }
+                "download-retry" => self.request_download(&a)?,
                 "download-cancel" => {
                     self.core()?
                         .cancel_download(&a)
@@ -624,7 +628,7 @@ impl Client {
                     self.wake();
                     done = "forwarded".into();
                 }
-                "file-info" | "file-cancel" | "file-retry" | "export" => {
+                "file-info" | "file-cancel" | "file-download" | "file-retry" | "export" => {
                     let mut details = self.attachment_details(&a, &b)?;
                     let status = field(&details, "status");
                     match kind.as_str() {
@@ -633,13 +637,19 @@ impl Client {
                             self.core()?.cancel_download(&b)?;
                             details = self.attachment_details(&a, &b)?;
                         }
-                        "file-retry" => {
+                        "file-download" | "file-retry" => {
                             ensure!(
-                                matches!(status, "cancelled" | "stopped" | "expired" | "failed"),
-                                "Повторная загрузка недоступна"
+                                matches!(
+                                    status,
+                                    "available" | "cancelled" | "stopped" | "expired" | "failed"
+                                ),
+                                "Загрузка файла недоступна"
                             );
-                            self.core()?.retry_download(&b)?;
-                            self.wake();
+                            self.request_download(&b)?;
+                            // A tap on the inline download button stays in the chat.
+                            if kind == "file-download" {
+                                return Ok(kind);
+                            }
                             details = self.attachment_details(&a, &b)?;
                         }
                         "export" => {

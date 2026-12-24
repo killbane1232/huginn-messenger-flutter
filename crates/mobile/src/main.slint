@@ -4,14 +4,14 @@ import "../resources/Roboto-Medium.ttf";
 import "../resources/Roboto-Bold.ttf";
 import { ScrollView, ListView, Palette } from "std-widgets.slint";
 
-export struct Row { key: string, title: string, note: string, time: string, badge: string, glyph: string, group: bool, header: string, count: string, online: bool }
+export struct Row { key: string, title: string, note: string, time: string, badge: string, glyph: string, group: bool, header: string, count: string, online: bool, sections: int }
 export struct Choice { key: string, title: string, badge: string }
 export struct UpdateInfo {
     current: string, version: string, status: string, busy: bool, error: bool,
     progress: int, supported: bool, security: bool,
 }
 export struct Bubble { revision: string, version: string, key: string, author: string, body: string, stamp: string, mine: bool, failed: bool, expired: bool,
-    quote: string, quote-author: string, forwarded: string, invitation: bool, editable: bool, files: [Choice], buttons: [[Choice]],
+    quote: string, quote-author: string, forwarded: string, invitation: bool, editable: bool, files: [Row], buttons: [[Choice]],
     day: string, edited: bool, icon: string, status: string, styled: styled-text, masked: styled-text, spoiler: bool }
 export global Colors {
     in-out property <color> accent: #2a9ef4;
@@ -168,17 +168,22 @@ component ConnectionIndicator inherits Rectangle {
         Caption {color:root.tone; font-weight:500; text:root.online ? "Подключено к Muninn" : root.problem ? "Muninn: нет соединения" : "Подключение к Muninn…";}
     }
 }
+global ChatMetrics {
+    out property <length> row: 72px;
+    out property <length> header: 37px;
+}
 component ChatRow inherits Rectangle {
     in property <Row> item;
     in property <bool> sectioned;
     callback clicked;
     callback menu;
     private property <bool> held;
+    private property <string> pressed-key;
     private property <bool> saved: item.key == "__saved_messages__";
     private property <bool> section: sectioned && item.header != "";
-    height: section ? 109px : 72px;
+    height: ChatMetrics.row + (section ? ChatMetrics.header : 0px);
     if root.section: HorizontalLayout {
-        y:0px; height:37px; padding-left:16px; spacing:6px; alignment:start;
+        y:0px; height:ChatMetrics.header; padding-left:16px; spacing:6px; alignment:start;
         Icon {text:root.item.group ? "\u{e2eb}" : "\u{e486}";font-size:18px;color:Colors.purple;}
         Text {text:root.item.header;font-weight:500;color:Colors.purple;font-size:14px;vertical-alignment:center;}
         VerticalLayout {alignment:center; Rectangle {height:20px; width:max(24px, num.preferred-width + 14px);border-radius:10px;background:Colors.wash;
@@ -186,7 +191,7 @@ component ChatRow inherits Rectangle {
         }
     }
     Rectangle {
-        height:72px; y:parent.height - self.height;
+        height:ChatMetrics.row; y:parent.height - self.height;
         background: hit.pressed ? Colors.wash : transparent; border-radius:24px;
         accessible-role:button;accessible-label:root.item.title;accessible-action-default=>{root.clicked();}
         HorizontalLayout {
@@ -216,17 +221,65 @@ component ChatRow inherits Rectangle {
             }
         }
         hit := TouchArea {
-            clicked => {if !root.held {root.clicked();}}
+            clicked => {if !root.held && root.pressed-key == root.item.key {root.clicked();}}
             pointer-event(e) => {
                 if e.kind == PointerEventKind.down {
                     root.held=false;
+                    root.pressed-key=root.item.key;
                     if e.button == PointerEventButton.right {root.held=true;root.menu();}
                 }
             }
         }
-        Timer {interval:500ms;running:hit.pressed && !root.held && abs(hit.mouse-x - hit.pressed-x)<10px && abs(hit.mouse-y - hit.pressed-y)<10px;
+        Timer {interval:500ms;running:hit.pressed && !root.held && root.pressed-key == root.item.key && abs(hit.mouse-x - hit.pressed-x)<10px && abs(hit.mouse-y - hit.pressed-y)<10px;
             triggered=>{root.held=true;root.menu();}
         }
+    }
+}
+// ListView estimates the whole scroll range from the heights currently visible.
+// Here there are exactly two possible headers and a separate floating-button inset.
+// Keep the range fixed while flicking, and recycle a bounded set of ChatRows.
+component ChatList inherits ScrollView {
+    in property <[Row]> rows;
+    in property <bool> android;
+    in property <bool> forwarding;
+    in property <string> filter;
+    in property <string> query;
+    callback open(string);
+    callback menu(string, int);
+    accessible-role: list;
+    accessible-orientation: vertical;
+    accessible-item-count: rows.length;
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.visible-width;
+    private property <length> headers: rows.length > 0 ? rows[rows.length - 1].sections * ChatMetrics.header : 0px;
+    content-height: rows.length * ChatMetrics.row + headers + (forwarding || rows.length == 0 ? 0px : 84px);
+    changed filter => {self.content-y = 0px;}
+    changed query => {self.content-y = 0px;}
+    function clamp-scroll() {
+        if self.content-y < min(0px, self.visible-height - self.content-height) {
+            self.content-y = min(0px, self.visible-height - self.content-height);
+        }
+    }
+    changed content-height => {self.clamp-scroll();}
+    changed visible-height => {self.clamp-scroll();}
+
+    // Include a guard row at each edge, a partial row, and room for both headers.
+    private property <int> slots: min(rows.length, ceil(self.visible-height / ChatMetrics.row) + 5);
+    private property <int> first: clamp(floor((-self.content-y - headers) / ChatMetrics.row) - 1, 0, rows.length - slots);
+    for slot in root.slots: ChatRow {
+        // A slot only changes its data when the corresponding row leaves the window.
+        // Isolate that change from the per-frame scroll offset and cached text layout.
+        private property <int> next-index: slot + ceil((root.first - slot) / max(1, root.slots)) * root.slots;
+        private property <int> row-index;
+        init => {self.row-index = self.next-index;}
+        changed next-index => {self.row-index = self.next-index;}
+        item: root.rows[self.row-index];
+        sectioned: true;
+        width: root.visible-width;
+        y: (self.row-index + 1) * ChatMetrics.row + self.item.sections * ChatMetrics.header - self.height;
+        cache-rendering-hint: root.android && root.content-height > root.visible-height;
+        clicked => {root.open(self.item.key);}
+        menu => {root.menu(self.item.key, self.row-index);}
     }
 }
 component FolderTab inherits Rectangle {
@@ -254,6 +307,48 @@ component FolderTab inherits Rectangle {
         badge-text:=Text {text:root.tab.badge;horizontal-alignment:center;vertical-alignment:center;color:root.current ? Colors.on-accent : Colors.ink;font-size:11px;font-weight:600;}
     }
     hit := TouchArea {clicked=>{root.choose();}}
+}
+component FileChip inherits Rectangle {
+    in property <Row> file;
+    in property <color> foreground;
+    in property <bool> enabled;
+    in property <bool> failed;
+    in property <bool> online;
+    callback details;
+    callback download;
+    private property <bool> retry: file.badge=="cancelled" || file.badge=="stopped"
+        || file.badge=="expired" || file.badge=="failed";
+    private property <bool> ready: file.badge=="ready" || file.badge=="completed";
+    height:52px; background:foreground.with-alpha(0.12); border-radius:8px;
+    HorizontalLayout {
+        padding:4px; spacing:4px;
+        Rectangle {
+            horizontal-stretch:1;
+            accessible-role:button;
+            accessible-label:"Сведения о файле " + root.file.title;
+            accessible-enabled:root.enabled;
+            accessible-action-default => {if root.enabled {root.details();}}
+            HorizontalLayout {
+                spacing:5px;
+                Icon {text:"\u{f05b}";font-size:19px;width:22px;color:root.foreground;}
+                VerticalLayout {
+                    alignment:center;spacing:2px;horizontal-stretch:1;
+                    Caption {text:root.file.title;color:root.foreground;wrap:no-wrap;overflow:elide;}
+                    if root.ready || root.file.badge=="downloading": Caption {
+                        text:root.ready ? "На устройстве" : (root.online ? "Загрузка " : "Ожидание сети · ") + root.file.count + "%";
+                        font-size:12px;color:root.foreground;wrap:no-wrap;overflow:elide;
+                    }
+                }
+            }
+            TouchArea {enabled:root.enabled;clicked=>{root.details();}}
+        }
+        if !root.failed && (root.file.badge=="available" || root.retry): Tap {
+            label:root.retry ? "Повторить" : "Скачать";
+            accessible-label:self.label + " " + root.file.title;
+            background:Colors.surface;size:14px;enabled:root.enabled;
+            clicked=>{root.download();}
+        }
+    }
 }
 component UpdatePanel inherits VerticalLayout {
     in property <UpdateInfo> info;
@@ -341,6 +436,16 @@ export component MainWindow inherits Window {
     in-out property <bool> context-menu;
     in-out property <string> context-action;
     private property <bool> rail: root.width > root.height && root.width >= 480px;
+    // IME and navigation bars cover the same bottom edge. Only reserve the
+    // part inside this surface, since Android may already have resized it.
+    in property <length> keyboard-top: root.virtual-keyboard-position.y;
+    // Older Android versions may report a vertical side bar as an IME.
+    in property <length> keyboard-height: root.virtual-keyboard-size.width >= root.width - 1px
+        ? root.virtual-keyboard-size.height : 0px;
+    in property <length> navigation-bottom: root.safe-area-insets.bottom;
+    private property <length> bottom-inset: max(root.navigation-bottom, root.keyboard-top > 0px
+        ? clamp(root.height - root.keyboard-top, 0px, root.keyboard-height) : 0px);
+    private property <length> usable-height: max(0px, root.height - root.safe-area-insets.top - root.bottom-inset);
     in-out property <bool> busy;
     out property <bool> dark: Colors.dark;
     in-out property <bool> alerts;
@@ -429,6 +534,7 @@ export component MainWindow inherits Window {
     in-out property <Row> file-info;
     in-out property <string> file-message;
     in-out property <bool> downloads-foreground: true;
+    in-out property <bool> chat-downloading;
     in-out property <[Bubble]> invitations;
     in-out property <[Bubble]> messages;
     in-out property <string> query;
@@ -479,7 +585,7 @@ export component MainWindow inherits Window {
         padding-top: root.safe-area-insets.top;
         padding-left: root.safe-area-insets.left;
         padding-right: root.safe-area-insets.right;
-        padding-bottom: root.safe-area-insets.bottom;
+        padding-bottom: root.bottom-inset;
         if root.page == "loading": VerticalLayout {
             alignment: center; spacing: 12px;
             Heading {text: "Huginn"; horizontal-alignment: center;}
@@ -615,16 +721,12 @@ export component MainWindow inherits Window {
                             swiped=>{if abs(self.current-position.x - self.pressed-position.x)>44px {
                                 root.event("step-folder",self.current-position.x < self.pressed-position.x ? "next" : "prev","");
                             }}
-                            ListView {
-                                horizontal-scrollbar-policy:always-off;
-                                for item[i] in root.chats:Rectangle {
-                                    height:row.height + (i+1==root.chats.length && root.page=="chats" ? 84px : 0px);
-                                    row:=ChatRow {y:0px;item:item;sectioned:true;
-                                        clicked=>{if root.page=="forward" {root.event("forward",root.selected.key,item.key);}
-                                            else {root.event("open",item.key,"");}}
-                                        menu=>{if root.page=="chats" {root.event("context",item.key,"");}}
-                                    }
-                                }
+                            ChatList {
+                                rows: root.chats; android: root.android; forwarding: root.page == "forward";
+                                filter: root.filter; query: root.query;
+                                open(key) => {if root.page=="forward" {root.event("forward",root.selected.key,key);}
+                                    else {root.event("open",key,"");}}
+                                menu(key, index) => {if root.page=="chats" {root.event("context",key,index);}}
                             }
                         }
                         if root.page=="chats" && area.height>105px: Rectangle {
@@ -1101,8 +1203,17 @@ export component MainWindow inherits Window {
         }
         if root.page == "chat" || root.page == "actions" || root.page == "attachment": Rectangle {
             vertical-stretch:1;
+            min-height:0px;
+            clip:true;
+            Timer {
+                interval:2s;
+                running:root.page=="chat" && root.chat-downloading && root.online && root.downloads-foreground && !root.busy;
+                triggered=>{root.event("downloads-poll","","");}
+            }
             VerticalLayout {
-                x:0px;y:0px;width:parent.width;height:parent.height;
+                // In a short landscape window, keep the editor reachable
+                // even with a reply and an attachment above it.
+                x:0px;y:parent.height - self.height;width:parent.width;height:max(parent.height,self.min-height);
                 HorizontalLayout {
                     height: 56px; padding-left: 4px; padding-right: 4px;
                     GlyphButton { glyph:"\u{e092}"; label:"Назад"; clicked => {root.back();} }
@@ -1120,7 +1231,7 @@ export component MainWindow inherits Window {
                         clicked=>{root.show("manage");}
                     }
                 }
-                ConnectionIndicator {online:root.online; offline:root.offline; error:root.network-error;}
+                if root.usable-height >= 200px: ConnectionIndicator {online:root.online; offline:root.offline; error:root.network-error;}
                 history := ScrollView {
                     // Reuse only the viewport while the caret blinks at the live end.
                     cache-rendering-hint: root.cache-history && root.at-end && composer.has-focus;
@@ -1248,16 +1359,11 @@ export component MainWindow inherits Window {
                                             Icon {width:16px;font-size:14px;text:"\u{e2c4}";color:bubble.foreground;}
                                             Caption {text:"Переслано от " + m.forwarded;font-size:11px;font-weight:600;color:bubble.foreground;overflow:elide;wrap:no-wrap;}
                                         }
-                                        for file in m.files: Rectangle {
-                                            height:42px;background:bubble.foreground.with-alpha(0.12);border-radius:8px;
-                                            HorizontalLayout {spacing:6px; padding:6px;
-                                                Icon {text:"\u{f05b}";font-size:19px;width:22px;color:bubble.foreground;}
-                                                Caption {text:file.title;color:bubble.foreground;wrap:no-wrap;overflow:elide;}
-                                            }
-                                            accessible-role:button;
-                                            accessible-label:"Сведения о файле " + file.title;
-                                            accessible-action-default => {if m.failed {bubble.menu();} else {root.event("file-info",m.key,file.key);}}
-                                            TouchArea {enabled:!root.busy;clicked => {if m.failed {bubble.menu();} else {root.event("file-info",m.key,file.key);}} }
+                                        for file in m.files: FileChip {
+                                            file:file;foreground:bubble.foreground;
+                                            enabled:!root.busy;failed:m.failed;online:root.online;
+                                            details=>{if m.failed {bubble.menu();} else {root.event("file-info",m.key,file.key);}}
+                                            download=>{root.event("file-download",m.key,file.key);}
                                         }
                                         body := StyledText {
                                             default-color:bubble.foreground;
@@ -1339,7 +1445,7 @@ export component MainWindow inherits Window {
                     Rectangle {
                         horizontal-stretch:1;
                         min-width:56px;
-                        height:max(46px,min(root.height < 500px ? 68px : 120px, composer.preferred-height + 22px));
+                        height:max(46px,min(root.usable-height < 500px ? 68px : 120px, composer.preferred-height + 22px));
                         background:Colors.rule.with-alpha(0.24);
                         border-radius:23px;
                         if root.draft=="": Text {
@@ -1415,6 +1521,7 @@ export component MainWindow inherits Window {
                     x:(parent.width - self.width)/2;y:parent.height - self.height;
                     background:Colors.surface;border-radius:22px;
                     property <bool> ready:root.file-info.badge=="ready";
+                    property <bool> available:root.file-info.badge=="available";
                     property <bool> active:root.file-info.badge=="downloading";
                     property <bool> retry:root.file-info.badge=="cancelled" || root.file-info.badge=="stopped"
                         || root.file-info.badge=="expired" || root.file-info.badge=="failed";
@@ -1439,7 +1546,7 @@ export component MainWindow inherits Window {
                                 GlyphButton {glyph:"\u{e16a}";label:"Закрыть";enabled:!root.busy;clicked=>{root.back();}}
                             }
                             Caption {
-                                text:sheet.ready ? "Файл на устройстве" : sheet.active ? "Загрузка" :
+                                text:sheet.ready ? "Файл на устройстве" : sheet.active ? (root.online ? "Загрузка" : "Ожидание сети") :
                                     root.file-info.badge=="cancelled" ? "Загрузка отменена" : root.file-info.note;
                                 color:sheet.ready ? Colors.success : Colors.ink;font-size:15px;
                             }
@@ -1448,11 +1555,11 @@ export component MainWindow inherits Window {
                                 Rectangle {x:0px;width:parent.width * (root.file-info.count.to-float() / 100);border-radius:3px;background:Colors.purple;}
                             }
                             if sheet.active: Caption {text:root.file-info.note;}
-                            if sheet.ready || sheet.active || sheet.retry: Tap {
-                                label:sheet.ready ? "Сохранить копию" : sheet.retry ? "Скачать снова" : "Отменить загрузку";
-                                glyph:sheet.ready ? "\u{e551}" : sheet.retry ? "\u{e514}" : "\u{e16a}";
+                            if sheet.ready || sheet.active || sheet.available || sheet.retry: Tap {
+                                label:sheet.ready ? "Сохранить копию" : sheet.available ? "Скачать" : sheet.retry ? "Скачать снова" : "Отменить загрузку";
+                                glyph:sheet.ready ? "\u{e551}" : sheet.available ? "\u{eff2}" : sheet.retry ? "\u{e514}" : "\u{e16a}";
                                 primary:!sheet.active;enabled:!root.busy;
-                                clicked=>{root.event(sheet.ready ? "export" : sheet.retry ? "file-retry" : "file-cancel",root.file-message,root.file-info.key);}
+                                clicked=>{root.event(sheet.ready ? "export" : sheet.active ? "file-cancel" : "file-retry",root.file-message,root.file-info.key);}
                             }
                         }
                     }
@@ -1673,8 +1780,8 @@ export component MainWindow inherits Window {
         TouchArea {clicked=>{if !root.busy {root.back();}}}
         Rectangle {
             width:min(360px,parent.width - 32px);x:(parent.width - self.width)/2;
-            height:min(parent.height - root.safe-area-insets.top - root.safe-area-insets.bottom - 24px,menu-body.preferred-height);
-            y:(parent.height - self.height)/2;
+            height:min(max(0px,root.usable-height - 24px),menu-body.preferred-height);
+            y:root.safe-area-insets.top + (root.usable-height - self.height)/2;
             border-radius:24px;background:Colors.surface;clip:true;
             TouchArea {}
             ScrollView {horizontal-scrollbar-policy:always-off;
@@ -1715,7 +1822,8 @@ export component MainWindow inherits Window {
         background: Colors.bg;
         TouchArea {}
         VerticalLayout {
-            padding-top: root.safe-area-insets.top; padding-bottom: root.safe-area-insets.bottom;
+            x:0px;y:0px;width:parent.width;height:parent.height;
+            padding-top: root.safe-area-insets.top; padding-bottom: root.bottom-inset;
             padding-left: root.safe-area-insets.left; padding-right: root.safe-area-insets.right;
             Nav {title: "Обновления приложения"; back => {root.back();}}
             ScrollView {
@@ -1735,8 +1843,8 @@ export component MainWindow inherits Window {
         TouchArea {clicked => {root.back();}}
         Rectangle {
             width: min(384px, parent.width - 32px); x: (parent.width - self.width) / 2;
-            height: min(parent.height - root.safe-area-insets.top - root.safe-area-insets.bottom - 16px, prompt.preferred-height);
-            y: (parent.height + root.safe-area-insets.top - root.safe-area-insets.bottom - self.height) / 2;
+            height: min(max(0px,root.usable-height - 16px), prompt.preferred-height);
+            y: root.safe-area-insets.top + (root.usable-height - self.height) / 2;
             border-radius: 24px; background: Colors.surface; clip: true;
             TouchArea {}
             ScrollView {

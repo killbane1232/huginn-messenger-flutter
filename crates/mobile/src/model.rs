@@ -53,48 +53,25 @@ fn body(msg: &Value) -> String {
     text.to_owned()
 }
 
-pub fn chats(v: &Snapshot, search: &str, filter: &str, manage: Option<&str>) -> ModelRc<Row> {
-    let needle = search.trim().to_lowercase();
+/// Build previews once per snapshot, shared by contacts, search and folder views.
+pub fn inbox(v: &Snapshot) -> Vec<Row> {
     let names: std::collections::HashMap<_, _> = list(&v.chats)
         .iter()
         .map(|r| (field(r, "chat_id"), field(r, "name")))
         .collect();
-    let folder = if let Some(name) = manage {
-        v.prefs.folders.iter().find(|f| f.name == name)
-    } else {
-        filter
-            .strip_prefix("custom:")
-            .and_then(|n| v.prefs.folders.iter().find(|f| f.name == n))
-    };
     let mut rows: Vec<_> = list(&v.chats)
         .iter()
-        .filter_map(|row| {
+        .map(|row| {
             let key = field(row, "chat_id");
             let title = field(row, "name");
             let group = row["kind"] == "group";
             let last = &row["last_message"];
             let unread = row["unread"].as_u64().unwrap_or_default();
-            let member = folder.is_some_and(|f| f.contains(key, group, unread > 0));
-            let include = match filter {
-                "unread" => unread > 0,
-                "group" => group,
-                "personal" => !group,
-                s if s.starts_with("custom:") => member,
-                _ => true,
-            };
-            if manage.is_none()
-                && (!include
-                    || !(title.to_lowercase().contains(&needle)
-                        || key.to_lowercase().contains(&needle)))
-            {
-                return None;
-            }
             let mut note = preview(&body(last));
             if note.is_empty() {
                 note = match list(&last["files"]).first() {
                     Some(f) => field(f, "filename"),
                     None if key == SAVED_MESSAGES => "Заметки и файлы для себя",
-
                     _ => "Сообщений пока нет",
                 }
                 .into();
@@ -113,13 +90,7 @@ pub fn chats(v: &Snapshot, search: &str, filter: &str, manage: Option<&str>) -> 
                     note = format!("{name}: {note}");
                 }
             }
-            let badge = if manage.is_some() {
-                if member {
-                    "✓".into()
-                } else {
-                    String::new()
-                }
-            } else if unread == 0 {
+            let badge = if unread == 0 {
                 String::new()
             } else {
                 unread.to_string()
@@ -136,17 +107,21 @@ pub fn chats(v: &Snapshot, search: &str, filter: &str, manage: Option<&str>) -> 
                     .to_uppercase()
                     .collect::<String>()
             };
-            Some(Row {
+            Row {
                 key: key.into(),
                 title: title.into(),
                 note: note.into(),
-                time: stamp(last, false).into(),
+                time: if group {
+                    stamp(last, false).into()
+                } else {
+                    Default::default()
+                },
                 badge: badge.into(),
                 glyph: glyph.into(),
                 group,
                 online: row["online"] == true && v.status["connected"] == true,
                 ..Default::default()
-            })
+            }
         })
         .collect();
     // Stable ordering retains recency within each section.
@@ -159,16 +134,62 @@ pub fn chats(v: &Snapshot, search: &str, filter: &str, manage: Option<&str>) -> 
             2
         }
     });
+    rows
+}
+
+pub fn chats(
+    inbox: &[Row],
+    folders: &[crate::settings::Folder],
+    search: &str,
+    filter: &str,
+    manage: Option<&str>,
+) -> Vec<Row> {
+    let needle = search.trim().to_lowercase();
+    let folder = manage
+        .or_else(|| filter.strip_prefix("custom:"))
+        .and_then(|name| folders.iter().find(|f| f.name == name));
+    let mut rows: Vec<_> = inbox
+        .iter()
+        .filter_map(|row| {
+            let unread = !row.badge.is_empty();
+            let member = folder.is_some_and(|f| f.contains(&row.key, row.group, unread));
+            if manage.is_some() {
+                let mut row = row.clone();
+                row.badge = if member { "✓" } else { "" }.into();
+                return Some(row);
+            }
+            let include = match filter {
+                "unread" => unread,
+                "group" => row.group,
+                "personal" => !row.group,
+                s if s.starts_with("custom:") => member,
+                _ => true,
+            };
+            (include
+                && (needle.is_empty()
+                    || row.title.to_lowercase().contains(&needle)
+                    || row.key.to_lowercase().contains(&needle)))
+            .then(|| row.clone())
+        })
+        .collect();
+    let mut sections = 0;
     for (group, title) in [(true, "Группы"), (false, "Пиры")] {
         let mut section = rows
             .iter_mut()
             .filter(|r| r.key != SAVED_MESSAGES && r.group == group);
         if let Some(first) = section.next() {
             first.header = title.into();
-            first.count = (section.count() + 1).to_string().into();
+            sections += 1;
+            first.sections = sections;
+            let mut count = 1;
+            for row in section {
+                row.sections = sections;
+                count += 1;
+            }
+            first.count = count.to_string().into();
         }
     }
-    model(rows)
+    rows
 }
 
 #[path = "formatted.rs"]
@@ -271,11 +292,11 @@ pub fn bubble(m: &Value, v: &Snapshot) -> Bubble {
     } else {
         ("", String::new())
     };
-    let files = model(
-        list(&m["files"])
-            .iter()
-            .map(|f| choice(field(f, "file_id"), field(f, "filename"))),
-    );
+    let files = model(list(&m["files"]).iter().map(|f| Row {
+        key: field(f, "file_id").into(),
+        title: field(f, "filename").into(),
+        ..Default::default()
+    }));
     let buttons = model(
         list(&m["reply_markup"]["inline_keyboard"])
             .iter()
@@ -327,8 +348,40 @@ pub fn bubble(m: &Value, v: &Snapshot) -> Bubble {
     }
 }
 
+/// Update only the file delegates. Progress does not change message text,
+/// scroll position or selection. Keep the filename from the actual message.
+pub fn update_files(rows: &VecModel<Bubble>, data: &Value) -> bool {
+    let mut index = None;
+    let mut active = false;
+    for bubble in rows.iter() {
+        for (i, mut file) in bubble.files.iter().enumerate() {
+            let downloads = index.get_or_insert_with(|| {
+                list(data)
+                    .iter()
+                    .map(|d| (field(d, "file_id"), d))
+                    .collect::<std::collections::HashMap<_, _>>()
+            });
+            let status = downloads
+                .get(file.key.as_str())
+                .map(|d| download_row(d))
+                .unwrap_or_default();
+            active |= status.badge == "downloading";
+            if file.badge != status.badge || file.count != status.count {
+                file.badge = status.badge;
+                file.count = status.count;
+                bubble.files.set_row_data(i, file);
+            }
+        }
+    }
+    active
+}
+
 pub fn downloads(data: &Value) -> ModelRc<Row> {
-    let mut files: Vec<_> = list(data).iter().collect();
+    // Files not requested yet belong in their messages, not the transfer queue.
+    let mut files: Vec<_> = list(data)
+        .iter()
+        .filter(|file| file["status"] != "available")
+        .collect();
     // Active transfers stay first. The view can pause its timer as soon
     // as all remaining entries are ready, stopped or expired.
     files.sort_by_key(|file| file["status"] != "downloading");
@@ -345,6 +398,7 @@ pub fn download_row(file: &Value) -> Row {
         .unwrap_or_default()
         .min(100);
     let note = match status {
+        "available" => "Файл ещё не скачан".to_owned(),
         "ready" | "completed" => "Готово к сохранению".to_owned(),
         "cancelled" => format!("Отменено · {received} / {total}"),
         "stopped" => format!("Остановлено · {received} / {total}"),

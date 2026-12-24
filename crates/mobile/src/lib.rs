@@ -45,6 +45,8 @@ struct App {
     ui: MainWindow,
     tx: Sender<Command>,
     view: Snapshot,
+    inbox: Vec<Row>,
+    visible_chats: Rc<slint::VecModel<Row>>,
     timeline: Rc<slint::VecModel<Bubble>>,
     calendar: Option<(chrono::NaiveDate, chrono::FixedOffset)>,
     root: PathBuf,
@@ -60,6 +62,8 @@ struct App {
 
 impl App {
     fn new(ui: MainWindow, tx: Sender<Command>, root: PathBuf) -> Self {
+        let visible_chats = Rc::new(slint::VecModel::default());
+        ui.set_chats(visible_chats.clone().into());
         let timeline = Rc::new(slint::VecModel::default());
         ui.set_messages(timeline.clone().into());
         ui.set_cache_history(cfg!(target_os = "macos"));
@@ -74,6 +78,8 @@ impl App {
             tx,
             root,
             view: Snapshot::default(),
+            inbox: Vec::new(),
+            visible_chats,
             timeline,
             calendar: None,
             drafts: HashMap::new(),
@@ -153,12 +159,23 @@ impl App {
                 .unwrap_or_default()
                 .into(),
         );
-        u.set_chats(model::chats(
-            &self.view,
+        let rows = model::chats(
+            &self.inbox,
+            &self.view.prefs.folders,
             &query,
             &u.get_filter(),
             (u.get_page() == "folder").then_some(folder.as_str()),
-        ));
+        );
+        if self.visible_chats.row_count() != rows.len() {
+            self.visible_chats.set_vec(rows);
+        } else {
+            // Preserve the model and avoid invalidating delegates for an unchanged view.
+            for (i, row) in rows.into_iter().enumerate() {
+                if self.visible_chats.row_data(i).as_ref() != Some(&row) {
+                    self.visible_chats.set_row_data(i, row);
+                }
+            }
+        }
     }
     fn context_folders(&self) {
         let row = self.ui.get_context_row();
@@ -286,7 +303,7 @@ impl App {
         let u = &self.ui;
         if kind == "downloads-poll" {
             if self.foreground
-                && matches!(u.get_page().as_str(), "downloads" | "attachment")
+                && matches!(u.get_page().as_str(), "downloads" | "attachment" | "chat")
                 && u.get_online()
                 && !u.get_busy()
                 && list(&self.view.downloads)
@@ -339,7 +356,12 @@ impl App {
         u.set_notice("".into());
         let command = match kind {
             "context" => {
-                if let Some(row) = u.get_chats().iter().find(|row| row.key.as_str() == a) {
+                if let Some(row) = b
+                    .parse()
+                    .ok()
+                    .and_then(|index| u.get_chats().row_data(index))
+                    .filter(|row| row.key.as_str() == a)
+                {
                     u.set_context_row(row);
                     u.set_input("".into());
                     u.set_context_action("".into());
@@ -548,8 +570,10 @@ impl App {
             if v.done == "downloads-poll" {
                 // A background progress update must not release the busy state of
                 // a newer command, jump the history or replace the active account.
-                if matches!(self.ui.get_page().as_str(), "downloads" | "attachment")
-                    && self.view.catalog.active == v.catalog.active
+                if matches!(
+                    self.ui.get_page().as_str(),
+                    "downloads" | "attachment" | "chat"
+                ) && self.view.catalog.active == v.catalog.active
                 {
                     if v.downloads.is_null() {
                         self.ui.set_downloads_foreground(false);
@@ -557,6 +581,10 @@ impl App {
                             .set_notice("Не удалось обновить загрузки. Нажмите «Обновить».".into());
                     } else if self.view.downloads != v.downloads {
                         self.refresh_attachment(&v.downloads);
+                        self.ui.set_chat_downloading(model::update_files(
+                            &self.timeline,
+                            &v.downloads,
+                        ));
                         self.ui.set_downloads(model::downloads(&v.downloads));
                         self.view.downloads = v.downloads;
                     }
@@ -575,13 +603,15 @@ impl App {
             let refresh_dates = self.calendar.replace(calendar) != Some(calendar);
             let changed_messages =
                 changed || identity_changed || refresh_dates || v.items != self.view.items;
-            let changed_chats = initial
+            let changed_inbox = initial
                 || refresh_dates
                 || identity_changed
                 || v.chats != self.view.chats
-                || v.status["connected"] != self.view.status["connected"]
-                || v.prefs.folders != self.view.prefs.folders
-                || v.done == "open";
+                || v.status["connected"] != self.view.status["connected"];
+            let changed_folders =
+                initial || identity_changed || v.prefs.folders != self.view.prefs.folders;
+            let opened_link = v.done == "open" && !self.ui.get_link_target().is_empty();
+            let changed_chats = changed_inbox || changed_folders;
             let changed_stickers = initial
                 || identity_changed
                 || v.done.starts_with("stickers:")
@@ -797,12 +827,12 @@ impl App {
             if u.get_page() == "invitations" && list(&v.invites).is_empty() {
                 self.page("chats");
             }
+            if opened_link {
+                u.set_query("".into());
+            }
             if changed_chats {
                 if u.get_context_menu() {
                     self.context_folders();
-                }
-                if !u.get_link_target().is_empty() && v.done == "open" {
-                    u.set_query("".into());
                 }
                 if u.get_filter().starts_with("custom:")
                     && !v
@@ -813,9 +843,11 @@ impl App {
                 {
                     u.set_filter("all".into());
                 }
-                u.set_custom_folders(model(
-                    v.prefs.folders.iter().map(|f| choice(&f.name, &f.name)),
-                ));
+                if changed_folders {
+                    u.set_custom_folders(model(
+                        v.prefs.folders.iter().map(|f| choice(&f.name, &f.name)),
+                    ));
+                }
                 let unread: HashMap<_, _> = list(&v.chats)
                     .iter()
                     .filter(|r| r["unread"].as_u64().unwrap_or(0) > 0)
@@ -833,7 +865,7 @@ impl App {
                     }
                     tab
                 };
-                u.set_folders(model(
+                let tabs = model(
                     [
                         counted("all", "Все чаты", unread.len()),
                         counted("unread", "Непрочитанные", unread.len()),
@@ -855,12 +887,21 @@ impl App {
                         };
                         counted(&format!("custom:{}", f.name), &f.name, count)
                     })),
-                ));
-                u.set_contacts(model(
-                    model::chats(v, "", "personal", None)
-                        .iter()
-                        .filter(|r| r.key != huginn_core::SAVED_MESSAGES),
-                ));
+                );
+                if !u.get_folders().iter().eq(tabs.iter()) {
+                    u.set_folders(tabs);
+                }
+                if changed_inbox {
+                    self.inbox = model::inbox(v);
+                    u.set_contacts(model(
+                        self.inbox
+                            .iter()
+                            .filter(|r| !r.group && r.key != huginn_core::SAVED_MESSAGES)
+                            .cloned(),
+                    ));
+                }
+            }
+            if changed_chats || opened_link {
                 self.chats();
             }
             if changed_stickers {
@@ -887,6 +928,9 @@ impl App {
                     u.set_history_y(0.);
                 }
                 model::update_messages(&self.timeline, &previous, v, refresh_dates);
+            }
+            if changed_messages || changed_downloads {
+                u.set_chat_downloading(model::update_files(&self.timeline, &v.downloads));
             }
             if changed_invites {
                 u.set_invitations(model(list(&v.invites).iter().map(|m| model::bubble(m, v))));

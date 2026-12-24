@@ -2020,7 +2020,7 @@ dependencies = [
 
 [[package]]
 name = "huginn-mobile"
-version = "1.1.12"
+version = "1.1.13"
 dependencies = [
  "android-activity 0.6.2",
  "anyhow",
@@ -2029,6 +2029,7 @@ dependencies = [
  "chrono",
  "huginn-core",
  "huginn-network",
+ "i-slint-core",
  "jni 0.21.1",
  "png",
  "qrcode",

@@ -1,10 +1,12 @@
 # Huginn Messenger на Rust
 
+[Скачать Huginn для Android, macOS и Linux](https://github.com/killbane1232/huginn-messenger-flutter/releases/latest)
+
 Исходники клиента находятся в [crates/mobile](crates/mobile). Общие экраны
 описаны на Slint, прикладная логика и работа с сетью написаны на Rust.
 Ядро подключено как [подмодуль с закреплённой ревизией](src/huginn-messenger).
 Android использует Java и JNI для системных вызовов, iOS и macOS — Objective-C.
-Для сборки этой ветки нужны Rust stable, C/C++, CMake и инструменты целевой
+Для сборки нужны Rust stable, C/C++, CMake и инструменты целевой
 платформы. Flutter SDK и Go не требуются.
 
 [Совместимость обновления](docs/RELEASE_COMPATIBILITY.md) · [Снимки и отличия от клиента Flutter](docs/ui-parity.md)

@@ -3,7 +3,11 @@
 set -euo pipefail
 set +x
 cd "$(dirname "$0")/.."
-[[ "${GITHUB_REF:-}" == refs/heads/rust && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]] || exit 1
+[[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]] || exit 1
+case "${GITHUB_REF:-}" in
+    refs/heads/main|refs/heads/rust) ;;
+    *) exit 1 ;;
+esac
 : "${ANDROID_KEYSTORE_BASE64:?}" "${ANDROID_KEYSTORE_PASSWORD:?}" "${ANDROID_KEY_ALIAS:?}" "${ANDROID_KEY_PASSWORD:?}"
 tools="$ANDROID_HOME/build-tools/36.0.0"
 input=dist/Huginn-unsigned-universal.apk

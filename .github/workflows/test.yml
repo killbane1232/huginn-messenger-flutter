@@ -1,7 +1,7 @@
 name: Rust client
 on:
   push:
-    branches: [rust]
+    branches: [main, rust]
   pull_request:
 permissions:
   contents: read

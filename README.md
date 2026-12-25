@@ -112,7 +112,7 @@ sudo apt-get install build-essential cmake pkg-config libfontconfig1-dev libxkbc
 ```
 
 Для x86_64 соберите пакет командой
-`./scripts/package-linux.sh 1.1.13 x64`. Для сборки на arm64 укажите
+`./scripts/package-linux.sh 1.1.14 x64`. Для сборки на arm64 укажите
 `arm64` вторым аргументом. Установочный пакет лежит в `dist/`.
 
 ## Тесты

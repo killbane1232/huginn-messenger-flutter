@@ -2,6 +2,7 @@
 //! callbacks post a refresh hint; they never wait for the renderer.
 use crate::profiles::Catalog;
 use crate::settings::{self, Connection, Folder, Preferences};
+use crate::thumbnail;
 use anyhow::{bail, ensure, Context, Result};
 use huginn_core::{Core, SAVED_MESSAGES};
 use huginn_network::Network;
@@ -31,6 +32,7 @@ pub enum Command {
     Connect(Connection),
     Disconnect,
     Refresh,
+    Preview(thumbnail::Job),
     Focus(bool),
     Open(String),
     Older,
@@ -66,6 +68,7 @@ pub struct Snapshot {
     pub ttl: String,
     pub invites: Value,
     pub downloads: Value,
+    pub preview: Option<thumbnail::Response>,
     pub attachment: Option<Value>,
     pub done: String,
     pub catalog: Catalog,
@@ -355,6 +358,7 @@ impl Client {
                 }
             }
             Command::Refresh => {}
+            Command::Preview(_) => unreachable!("preview requests bypass snapshots"),
             #[cfg(not(target_os = "android"))]
             Command::End => {}
             Command::Open(key) => {
@@ -1045,6 +1049,7 @@ impl Client {
             chats,
             invites,
             downloads,
+            preview: None,
             attachment: self.attachment.take(),
             done,
         })
@@ -1054,7 +1059,7 @@ impl Client {
 #[cfg(not(target_os = "android"))]
 pub fn start(
     root: PathBuf,
-    notify: impl Fn(Option<Snapshot>, Option<String>) + Send + 'static,
+    notify: impl Fn(Option<Snapshot>, Option<String>) + Send + Sync + 'static,
 ) -> mpsc::Sender<Command> {
     spawn(root, Some(std::thread::current().id()), move |_, v, e| {
         notify(v, e)
@@ -1064,11 +1069,32 @@ pub fn start(
 pub(super) fn spawn(
     root: PathBuf,
     window: Option<ThreadId>,
-    notify: impl Fn(ThreadId, Option<Snapshot>, Option<String>) + Send + 'static,
+    notify: impl Fn(ThreadId, Option<Snapshot>, Option<String>) + Send + Sync + 'static,
 ) -> mpsc::Sender<Command> {
     let (tx, rx) = mpsc::channel();
     let mut client = Client::new(root, tx.clone());
     client.window = window;
+    // One decoder per client keeps large photos off the UI and command threads.
+    let notify = Arc::new(notify);
+    let finished = notify.clone();
+    let (images, requests) = mpsc::channel::<(ThreadId, std::sync::Weak<Core>, thumbnail::Job)>();
+    std::thread::Builder::new()
+        .name("huginn-thumbnails".into())
+        .spawn(move || {
+            for (window, account, mut request) in requests {
+                let pixels = account.upgrade().and_then(|core| request.render(&core));
+                let preview = Some(thumbnail::Response { request, pixels });
+                finished(
+                    window,
+                    Some(Snapshot {
+                        preview,
+                        ..Default::default()
+                    }),
+                    None,
+                );
+            }
+        })
+        .expect("thumbnail thread");
     tx.send(Command::Boot).unwrap();
     std::thread::Builder::new()
         .name("huginn-client".into())
@@ -1077,6 +1103,12 @@ pub(super) fn spawn(
             #[cfg(any(target_os = "android", test))]
             let mut startup_error = None;
             while let Some(cmd) = backlog.pop_front().or_else(|| rx.recv().ok()) {
+                if let Command::Preview(request) = cmd {
+                    if let (Some(window), Some(core)) = (client.window, &client.account) {
+                        let _ = images.send((window, Arc::downgrade(core), request));
+                    }
+                    continue;
+                }
                 #[cfg(not(target_os = "android"))]
                 if matches!(cmd, Command::End) {
                     break;

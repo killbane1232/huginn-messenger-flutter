@@ -52,6 +52,10 @@ def main():
         response = request(lib.messenger_send_message, uid.encode(), "История Flutter".encode(), 0)
         if response.get("status") != "ok":
             raise RuntimeError("could not write group history")
+        image = Path(__file__).resolve().parents[1] / "crates/mobile/resources/raven.png"
+        response = request(lib.messenger_send_file, b"__saved_messages__", b"", os.fsencode(image), 0)
+        if response.get("status") != "ok":
+            raise RuntimeError("could not save image")
     finally:
         destroy(handle)
 

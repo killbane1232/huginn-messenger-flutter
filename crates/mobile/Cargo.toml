@@ -14,6 +14,8 @@ base64 = "0.22"
 chrono = "0.4"
 huginn-core = { path = "../../src/huginn-messenger/crates/core" }
 huginn-network = { path = "../../src/huginn-messenger/crates/network" }
+huginn-wire = { path = "../../src/huginn-messenger/crates/wire" }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"

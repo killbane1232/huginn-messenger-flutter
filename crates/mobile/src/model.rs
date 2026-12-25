@@ -1,6 +1,6 @@
 use crate::{
     client::{field, list, Snapshot},
-    Bubble, Choice, Row,
+    Attachment, Bubble, Choice, Row,
 };
 use chrono::{DateTime, Local};
 use huginn_core::SAVED_MESSAGES;
@@ -235,17 +235,41 @@ pub fn update_messages(
     let new = &next.items;
     let slide = old.len() == new.len() && old.len() > 1 && old[1]["msg_id"] == new[0]["msg_id"];
     let retained = &old[usize::from(slide)..];
+    let same_chat = previous.active == next.active
+        && previous.catalog.active == next.catalog.active
+        && previous.me["peer_key"] == next.me["peer_key"];
+    // Delivery receipts, edits and prepending older history can rebuild bubbles.
+    // Preserve loaded thumbnails, requests and heights for unchanged attachments.
+    let mut attachments = std::collections::HashMap::new();
+    if same_chat {
+        for (i, m) in old
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m["files"].is_array())
+        {
+            if let Some(row) = rows.row_data(i) {
+                attachments.insert(field(m, "msg_id"), (m, row.files));
+            }
+        }
+    }
+    let render = |m: &Value| {
+        let mut row = bubble(m, next);
+        if let Some((prior, files)) = attachments.get(field(m, "msg_id")) {
+            if prior["author_key"] == m["author_key"] && prior["files"] == m["files"] {
+                row.files = files.clone();
+            }
+        }
+        row
+    };
     if refresh_dates
-        || previous.active != next.active
-        || previous.catalog.active != next.catalog.active
-        || previous.me["peer_key"] != next.me["peer_key"]
+        || !same_chat
         || new.len() < old.len()
         || retained
             .iter()
             .zip(new)
             .any(|(a, b)| a["msg_id"] != b["msg_id"])
     {
-        rows.set_vec(new.iter().map(|m| bubble(m, next)).collect::<Vec<_>>());
+        rows.set_vec(new.iter().map(render).collect::<Vec<_>>());
         return;
     }
     if slide {
@@ -254,11 +278,11 @@ pub fn update_messages(
     for (i, (a, b)) in retained.iter().zip(new).enumerate() {
         // Quotes can change when a different row is edited or leaves the window.
         if a != b || b["reply_parameters"]["message_id"].is_string() {
-            rows.set_row_data(i, bubble(b, next));
+            rows.set_row_data(i, render(b));
         }
     }
     if new.len() > retained.len() {
-        rows.extend(new[retained.len()..].iter().map(|m| bubble(m, next)));
+        rows.extend(new[retained.len()..].iter().map(render));
     }
 }
 
@@ -292,9 +316,10 @@ pub fn bubble(m: &Value, v: &Snapshot) -> Bubble {
     } else {
         ("", String::new())
     };
-    let files = model(list(&m["files"]).iter().map(|f| Row {
+    let files = model(list(&m["files"]).iter().map(|f| Attachment {
         key: field(f, "file_id").into(),
         title: field(f, "filename").into(),
+        can_preview: crate::thumbnail::eligible(f),
         ..Default::default()
     }));
     let buttons = model(
@@ -350,10 +375,10 @@ pub fn bubble(m: &Value, v: &Snapshot) -> Bubble {
 
 /// Update only the file delegates. Progress does not change message text,
 /// scroll position or selection. Keep the filename from the actual message.
-pub fn update_files(rows: &VecModel<Bubble>, data: &Value) -> bool {
+pub fn update_files(rows: &VecModel<Bubble>, data: &Value, messages: &[Value]) -> bool {
     let mut index = None;
     let mut active = false;
-    for bubble in rows.iter() {
+    for (bubble, message) in rows.iter().zip(messages) {
         for (i, mut file) in bubble.files.iter().enumerate() {
             let downloads = index.get_or_insert_with(|| {
                 list(data)
@@ -361,14 +386,19 @@ pub fn update_files(rows: &VecModel<Bubble>, data: &Value) -> bool {
                     .map(|d| (field(d, "file_id"), d))
                     .collect::<std::collections::HashMap<_, _>>()
             });
-            let status = downloads
-                .get(file.key.as_str())
-                .map(|d| download_row(d))
-                .unwrap_or_default();
+            let entry = downloads.get(file.key.as_str());
+            let status = entry.map(|d| download_row(d)).unwrap_or_default();
             active |= status.badge == "downloading";
             if file.badge != status.badge || file.count != status.count {
                 file.badge = status.badge;
                 file.count = status.count;
+                let meta = &message["files"][i];
+                file.can_preview = crate::thumbnail::available(message, meta, entry.copied());
+                if !file.can_preview {
+                    file.pending = Default::default();
+                    file.preview = Default::default();
+                    file.aspect = 0.;
+                }
                 bubble.files.set_row_data(i, file);
             }
         }

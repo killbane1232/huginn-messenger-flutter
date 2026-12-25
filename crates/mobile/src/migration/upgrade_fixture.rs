@@ -50,6 +50,14 @@ fn previous_release_upgrade() -> Result<()> {
             core.history(&group, 10, None)?["messages"][0]["text"],
             "История Flutter"
         );
+        let saved = core.history(huginn_core::SAVED_MESSAGES, 1, None)?;
+        let photo = &saved["messages"][0]["files"][0];
+        assert!(crate::thumbnail::eligible(photo));
+        let request = crate::thumbnail::Request::new(String::new(), String::new(), photo);
+        assert!(
+            request.load(&core).is_some(),
+            "missing Flutter image preview"
+        );
     }
     ensure!(before == fs::read(docs.join(DB))?, "old database modified");
     Ok(())

@@ -6,12 +6,20 @@ import { ScrollView, ListView, Palette } from "std-widgets.slint";
 
 export struct Row { key: string, title: string, note: string, time: string, badge: string, glyph: string, group: bool, header: string, count: string, online: bool, sections: int }
 export struct Choice { key: string, title: string, badge: string }
+export struct Attachment {
+    key: string, title: string, badge: string, count: string,
+    can-preview: bool, preview: image, aspect: float, pending: string,
+}
+export struct Photo {
+    message: string, file: string, title: string, source: image, ticket: string,
+    step: int, queued: int, position: int, previous: image,
+}
 export struct UpdateInfo {
     current: string, version: string, status: string, busy: bool, error: bool,
     progress: int, supported: bool, security: bool,
 }
 export struct Bubble { revision: string, version: string, key: string, author: string, body: string, stamp: string, mine: bool, failed: bool, expired: bool,
-    quote: string, quote-author: string, forwarded: string, invitation: bool, editable: bool, files: [Row], buttons: [[Choice]],
+    quote: string, quote-author: string, forwarded: string, invitation: bool, editable: bool, files: [Attachment], buttons: [[Choice]],
     day: string, edited: bool, icon: string, status: string, styled: styled-text, masked: styled-text, spoiler: bool }
 export global Colors {
     in-out property <color> accent: #2a9ef4;
@@ -432,18 +440,42 @@ component FolderTab inherits Rectangle {
     hit := TapArea {item-key:root.tab.key;tapped=>{root.choose();}}
 }
 component FileChip inherits Rectangle {
-    in property <Row> file;
+    in property <Attachment> file;
+    in property <length> window-height;
     in property <color> foreground;
     in property <bool> enabled;
     in property <bool> failed;
     in property <bool> online;
     callback details;
+    callback view-photo;
     callback download;
+    callback preview(bool);
     private property <bool> retry: file.badge=="cancelled" || file.badge=="stopped"
         || file.badge=="expired" || file.badge=="failed";
     private property <bool> ready: file.badge=="ready" || file.badge=="completed";
-    height:52px; background:foreground.with-alpha(0.12); border-radius:8px;
+    // Load only near the viewport. Keep the aspect ratio after releasing the
+    // bitmap so scrolling through a long history does not resize older rows.
+    private property <bool> nearby: self.absolute-position.y + self.height > -280px
+        && self.absolute-position.y < window-height + 280px;
+    private property <bool> loaded: file.preview.width > 0;
+    Timer {
+        interval:80ms; running:root.file.can-preview && root.nearby != (root.loaded || root.file.pending != "");
+        triggered => {root.preview(root.nearby);}
+    }
+    private property <length> photo-height: file.aspect > 0 ? min(280px, self.width * file.aspect) : 0px;
+    height:photo-height + 52px; background:foreground.with-alpha(0.12); border-radius:8px;
+    if root.loaded: Rectangle {
+        x:0px; y:0px; width:root.width; height:root.photo-height;
+        clip:true; border-radius:8px;
+        accessible-role:button;
+        accessible-label:"Открыть на весь экран " + root.file.title;
+        accessible-enabled:root.enabled;
+        accessible-action-default => {if root.enabled {root.view-photo();}}
+        Image {source:root.file.preview; width:parent.width; height:parent.height; image-fit:contain;}
+        TapArea {item-key:root.file.key; enabled:root.enabled; tapped=>{root.view-photo();}}
+    }
     HorizontalLayout {
+        x:0px; y:root.photo-height; width:parent.width; height:52px;
         padding:4px; spacing:4px;
         Rectangle {
             horizontal-stretch:1;
@@ -609,7 +641,8 @@ export component MainWindow inherits Window {
     in-out property <bool> update-prompt;
     in-out property <bool> update-open;
     private property <bool> update-modal: update-prompt || update-open;
-    changed update-modal => {if root.update-modal {update-keys.focus();}}
+    private property <bool> modal: update-modal || page == "photo";
+    changed modal => {if root.modal {modal-keys.focus();}}
     out property <bool> updates-visible: update-open || (page == "settings" && section == 8);
     out property <bool> wide-settings: root.width >= 820px;
     private property <int> section: root.wide-settings && root.settings-section < 0 ? 2 : root.settings-section;
@@ -661,6 +694,7 @@ export component MainWindow inherits Window {
     in-out property <[Choice]> stickers;
     in-out property <[Row]> downloads;
     in-out property <Row> file-info;
+    in-out property <Photo> photo;
     in-out property <string> file-message;
     in-out property <bool> downloads-foreground: true;
     in-out property <bool> chat-downloading;
@@ -706,7 +740,7 @@ export component MainWindow inherits Window {
         root.deleting = false;
     }
     function send() {
-        if (!root.update-modal && !root.busy && (root.draft != "" || root.file-name != "")) {root.event("send", "", "");}
+        if (root.page == "chat" && !root.update-modal && !root.busy && (root.draft != "" || root.file-name != "")) {root.event("send", "", "");}
     }
     function respond(key:string,yes:bool){ root.event(yes ? "accept" : "decline",key,""); }
     VerticalLayout {
@@ -1349,7 +1383,7 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        if root.page == "chat" || root.page == "actions" || root.page == "attachment": Rectangle {
+        if root.page == "chat" || root.page == "actions" || root.page == "attachment" || root.page == "photo": Rectangle {
             vertical-stretch:1;
             min-height:0px;
             clip:true;
@@ -1509,6 +1543,9 @@ export component MainWindow inherits Window {
                                         }
                                         for file in m.files: FileChip {
                                             file:file;foreground:bubble.foreground;
+                                            window-height:root.height;
+                                            preview(show)=>{root.event(show ? "preview" : "release-preview",m.key,file.key);}
+                                            view-photo=>{root.event("view-photo",m.key,file.key);}
                                             enabled:!root.busy;failed:m.failed;online:root.online;
                                             details=>{if m.failed {bubble.menu();} else {root.event("file-info",m.key,file.key);}}
                                             download=>{root.event("file-download",m.key,file.key);}
@@ -1942,11 +1979,54 @@ export component MainWindow inherits Window {
         }
     }
     // A pointer shield alone does not stop Enter reaching a focused editor.
-    update-keys := FocusScope {
-        enabled: root.update-modal;
+    modal-keys := FocusScope {
+        enabled: root.modal;
         key-pressed(event) => {
             if event.text == Key.Escape && !event.repeat {root.back();}
+            if !root.update-modal && root.page=="photo" && !event.repeat {
+                if event.text == Key.LeftArrow {root.event("step-photo","prev","");}
+                if event.text == Key.RightArrow {root.event("step-photo","next","");}
+            }
             return accept;
+        }
+    }
+    if root.page == "photo": Rectangle {
+        x:0px; y:0px; width:root.width; height:root.height; background:#08090b;
+        viewer := Rectangle {
+            x:root.safe-area-insets.left; y:root.safe-area-insets.top; clip:true;
+            width:max(0px, parent.width - self.x - root.safe-area-insets.right);
+            height:max(0px, parent.height - self.y - root.navigation-bottom);
+            private property <float> position:root.photo.position;
+            animate position {duration:185ms; easing:ease-out;}
+            private property <length> offset:clamp(root.photo.position - position,-1,1) * self.width;
+            if self.offset != 0px: Image {
+                x:viewer.offset + (viewer.offset > 0px ? -viewer.width : viewer.width);
+                y:0px; width:viewer.width; height:viewer.height;
+                source:root.photo.previous; image-fit:contain;
+            }
+            Image {
+                x:viewer.offset; y:0px; width:parent.width; height:parent.height;
+                source:root.photo.source; image-fit:contain;
+                accessible-role:image; accessible-label:root.photo.title;
+            }
+        }
+        TapArea {
+            item-key:root.photo.message + "/" + root.photo.file;
+            tapped=>{root.back();}
+            swipe(next)=>{root.event("step-photo",next ? "next" : "prev","");}
+            scroll-event(event)=>{return accept;}
+        }
+        if root.photo.step != 0: Rectangle {
+            x:(parent.width - self.width)/2; y:parent.height - root.navigation-bottom - 48px;
+            width:112px; height:32px; border-radius:16px; background:#0009;
+            Caption {text:"Загрузка…"; color:#fff; horizontal-alignment:center;}
+        }
+        GlyphButton {
+            x:parent.width - root.safe-area-insets.right - self.width - 10px;
+            y:root.safe-area-insets.top + 10px;
+            glyph:"\u{e16a}"; label:"Закрыть изображение";
+            background:#0009; tint:#fff;
+            clicked=>{root.back();}
         }
     }
     // Keep the underlying chat, draft and settings route intact.

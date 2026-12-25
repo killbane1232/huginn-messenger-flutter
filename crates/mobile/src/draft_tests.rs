@@ -206,17 +206,7 @@ fn incoming_attachments_wait_for_the_download_button() -> Result<()> {
         bob.store_chunk(key, index, &bytes, 3600)?;
         ui.set_online(true);
         event(&mut app, &updates, "downloads-poll", "");
-        loop {
-            let (snapshot, err) = updates.recv_timeout(Duration::from_secs(8))?;
-            let polled = snapshot
-                .as_ref()
-                .is_some_and(|s| s.done == "downloads-poll");
-            assert_eq!(err, None);
-            app.update(snapshot, err);
-            if polled {
-                break;
-            }
-        }
+        receive_until(&mut app, &updates, |s| s.done == "downloads-poll")?;
         assert_eq!(chip().count, percent);
         if index == 0 {
             render(&w, "file-half-downloaded");

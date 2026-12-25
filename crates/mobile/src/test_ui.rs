@@ -93,6 +93,18 @@ fn worker(dir: &std::path::Path) -> (App, Updates) {
     });
     (App::new(ui, tx, dir.into()), from_client)
 }
+fn receive_until(app: &mut App, updates: &Updates, done: impl Fn(&Snapshot) -> bool) -> Result<()> {
+    loop {
+        let (snapshot, err) = updates.recv_timeout(Duration::from_secs(8))?;
+        assert_eq!(err, None);
+        let received = snapshot.as_ref().is_some_and(&done);
+        app.update(snapshot, err);
+        if received {
+            return Ok(());
+        }
+    }
+}
+
 fn receive(app: &mut App, updates: &Updates) {
     while app.ui.get_busy() {
         let (snapshot, err) = updates
@@ -311,6 +323,9 @@ fn tap_through_chat() {
 
 #[path = "draft_tests.rs"]
 mod draft_tests;
+
+#[path = "image_tests.rs"]
+mod image_tests;
 
 #[path = "chat_tests.rs"]
 mod chat_tests;

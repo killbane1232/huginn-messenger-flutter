@@ -171,6 +171,33 @@ fn short_vertical_flick_moves_chats_and_sideways_swipe_changes_folder() -> Resul
 }
 
 #[test]
+fn photo_swipes_step_once_and_only_a_tap_closes_the_viewer() -> Result<()> {
+    let s = Screen::new("photo", 0)?;
+    let (back, closed) = mpsc::channel();
+    s.ui.on_back(move || back.send(()).unwrap());
+    s.touch(Started, 285., 440.);
+    s.advance(20);
+    s.touch(Moved, 200., 436.);
+    s.no_action();
+    s.touch(Ended, 90., 426.);
+    assert_eq!(s.events.try_recv()?, ("step-photo".into(), "next".into()));
+    // A quick flick can arrive without a separate Move.
+    s.touch(Started, 90., 440.);
+    s.touch(Ended, 285., 440.);
+    assert_eq!(s.events.try_recv()?, ("step-photo".into(), "prev".into()));
+    s.touch(Started, 195., 510.);
+    s.touch(Moved, 205., 412.);
+    s.touch(Ended, 209., 300.);
+    s.no_action();
+    assert_eq!(closed.try_recv(), Err(mpsc::TryRecvError::Empty));
+    s.touch(Started, 195., 405.);
+    s.touch(Ended, 197., 406.);
+    closed.try_recv()?;
+    s.no_action();
+    Ok(())
+}
+
+#[test]
 fn folder_swipe_tolerates_vertical_drift() -> Result<()> {
     let s = Screen::new("chats", 80)?;
     s.touch(Started, 285., 440.);

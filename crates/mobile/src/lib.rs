@@ -1,12 +1,13 @@
 slint::slint! {
     #[edition = "1.19"]
-    export {MainWindow, Row, Choice, Bubble, UpdateInfo} from "main.slint";
+    export {MainWindow, Row, Choice, Bubble, Attachment, Photo, UpdateInfo} from "main.slint";
 }
 #[cfg(target_os = "android")]
 mod android;
 mod client;
 mod directory;
 mod drafts;
+mod gallery;
 use drafts::{Batch, Draft};
 #[cfg(target_os = "ios")]
 mod ios;
@@ -25,6 +26,7 @@ mod profiles;
 mod qr_android;
 mod settings;
 mod storage;
+mod thumbnail;
 mod update_service;
 mod updates;
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "linux"))]
@@ -48,6 +50,8 @@ struct App {
     inbox: Vec<Row>,
     visible_chats: Rc<slint::VecModel<Row>>,
     timeline: Rc<slint::VecModel<Bubble>>,
+    preview_busy: bool,
+    gallery: std::cell::Cell<gallery::Index>,
     calendar: Option<(chrono::NaiveDate, chrono::FixedOffset)>,
     root: PathBuf,
     drafts: HashMap<(String, String), Draft>,
@@ -81,6 +85,8 @@ impl App {
             inbox: Vec::new(),
             visible_chats,
             timeline,
+            preview_busy: false,
+            gallery: Default::default(),
             calendar: None,
             drafts: HashMap::new(),
             files: Vec::new(),
@@ -105,6 +111,10 @@ impl App {
         }
     }
     fn page(&self, name: &str) {
+        if self.ui.get_page() == "photo" && name != "photo" {
+            self.ui.set_photo(Photo::default());
+            self.gallery.take();
+        }
         self.ui.set_discarding(false);
         self.ui.set_input("".into());
         self.ui.set_deleting(false);
@@ -217,6 +227,11 @@ impl App {
         if self.close_updates() {
             return Ok(());
         }
+        if self.ui.get_page() == "photo" {
+            self.page("chat");
+            self.focus();
+            return Ok(());
+        }
         let u = &self.ui;
         if u.get_busy() {
             return Ok(());
@@ -296,6 +311,10 @@ impl App {
         Ok(())
     }
     fn event(&mut self, kind: &str, a: String, b: String) -> Result<()> {
+        if matches!(kind, "preview" | "release-preview") {
+            self.preview(&a, &b, kind == "preview");
+            return Ok(());
+        }
         if kind.starts_with("update-") {
             self.update_action(kind);
             return Ok(());
@@ -355,6 +374,14 @@ impl App {
         }
         u.set_notice("".into());
         let command = match kind {
+            "step-photo" => {
+                self.step_photo(a == "next");
+                return Ok(());
+            }
+            "view-photo" => {
+                self.open_photo(&a, &b);
+                return Ok(());
+            }
             "context" => {
                 if let Some(row) = b
                     .parse()
@@ -567,7 +594,11 @@ impl App {
         }
     }
     fn update(&mut self, snapshot: Option<Snapshot>, error: Option<String>) {
-        if let Some(v) = snapshot {
+        if let Some(mut v) = snapshot {
+            if let Some(result) = v.preview.take() {
+                self.apply_preview(result);
+                return;
+            }
             if v.done == "downloads-poll" {
                 // A background progress update must not release the busy state of
                 // a newer command, jump the history or replace the active account.
@@ -585,6 +616,7 @@ impl App {
                         self.ui.set_chat_downloading(model::update_files(
                             &self.timeline,
                             &v.downloads,
+                            &self.view.items,
                         ));
                         self.ui.set_downloads(model::downloads(&v.downloads));
                         self.view.downloads = v.downloads;
@@ -931,7 +963,13 @@ impl App {
                 model::update_messages(&self.timeline, &previous, v, refresh_dates);
             }
             if changed_messages || changed_downloads {
-                u.set_chat_downloading(model::update_files(&self.timeline, &v.downloads));
+                u.set_chat_downloading(model::update_files(&self.timeline, &v.downloads, &v.items));
+                self.gallery.take();
+                if u.get_page() == "photo"
+                    && (changed || identity_changed || !self.photo_available(&previous))
+                {
+                    self.page("chat");
+                }
             }
             if changed_invites {
                 u.set_invitations(model(list(&v.invites).iter().map(|m| model::bubble(m, v))));

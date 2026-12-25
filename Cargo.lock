@@ -2020,7 +2020,7 @@ dependencies = [
 
 [[package]]
 name = "huginn-mobile"
-version = "1.1.13"
+version = "1.1.14"
 dependencies = [
  "android-activity 0.6.2",
  "anyhow",
@@ -2029,7 +2029,9 @@ dependencies = [
  "chrono",
  "huginn-core",
  "huginn-network",
+ "huginn-wire",
  "i-slint-core",
+ "image",
  "jni 0.21.1",
  "png",
  "qrcode",
@@ -2615,6 +2617,9 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
